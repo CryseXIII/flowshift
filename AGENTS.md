@@ -45,10 +45,10 @@ GitHub automatically. The built-in updater keeps reading GitHub
 ### 0.4 WebGUI first
 
 The WebGUI is the user interface for settings and is a mandatory part of every
-installation. New settings are added to the WebGUI only. The Tkinter GUI
-(`src/python/gui.py`) is legacy: it is not extended, and nothing is deleted
-from it without a task that says so. The staged retirement plan for the legacy
-GUI is kept in `TODO_CURRENT.md`.
+installation. New settings are added to the WebGUI only. The legacy Tkinter
+GUI (`src/python/gui.py`) was removed on Viktor's request (26.11., version
+`0.7.2-dev.2`); the tray menu has no "Settings" entry and no settings window
+of its own is added again.
 
 ### 0.5 Older wording that conflicts with section 0
 
