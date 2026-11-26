@@ -244,6 +244,14 @@ During an active target release `X.Y.Z`, development commits use:
 
 Each own commit uses the next unused `dev.N`.
 
+Raise `VERSION` with `python3 scripts/bump_dev_version.py` (no `--target`),
+never by hand: it derives the next free version from `VERSION` and the stable
+release tags. After a publication of `vX.Y.Z` the first build run raises a
+`main` still at `X.Y.Z-dev.N` to `X.Y.(Z+1)-dev.1` (later ones go on with
+`dev.N + 1`); `src/python/test_bump_dev_version.py` and `python3
+scripts/bump_dev_version.py --check` stay red until then. The backport
+("Ruecktrag", section 13) never changes `VERSION`, its PR stays empty.
+
 No two own commits may use the same version.
 
 Do not create stable tags for development versions.
