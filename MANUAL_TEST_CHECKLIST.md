@@ -772,6 +772,29 @@ paths of the copying device.
       saves the ZIP; installed offline on a clean PC, FlowShift and the overlay
       start.
 
+## Same way for search and connection (`0.7.8-dev.2`)
+
+BOOK-Viktor (both `0.7.8-dev.2` or newer) and the laptop, paired. At home
+BOOK-Viktor is in the WLAN and can have WireGuard on in the same network.
+
+- [ ] At home, WireGuard on: Diagnostics > Run shows the info box "Two network
+      adapters lead into the same network 192.168.8.0/24: WLAN (...) and
+      WireGuard (...)". Peers > Scan Network finds the laptop; the column
+      "Found via" shows `(answer on 192.168.8.127)`. Within a few seconds the
+      laptop is connected; the connection column says `Connected via
+      192.168.8.18:45781 over WLAN (192.168.8.127)`. Ping shows the time
+      (tooltip names the adapter). Event Log: `connected via ... over WLAN`,
+      `way over WLAN (...) remembered`.
+- [ ] At home, WireGuard off: same result, no info box in Diagnostics.
+- [ ] On the road over the VPN (WLAN at home gone): the laptop connects again
+      without any click and stays the same entry in the device list; the
+      connection column names the VPN adapter.
+- [ ] Laptop off: the connection column names every adapter with "no answer
+      (timeout)"; after a scan that found the laptop earlier no firewall is
+      blamed; without any answer the text names the Windows Firewall.
+- [ ] Update offer and clipboard of a large file between the two PCs work
+      with WireGuard on (they use the same adapter as the link).
+
 ## Remote preview with picture (`0.7.7-dev.1`, [Karte 833](http://kanban.thegoodhunter.vps/tasks/833))
 
 Two Windows PCs, A (controls) and B (is controlled), both `0.7.7-dev.1` or

@@ -38,15 +38,23 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   zeigt je Peer in der Spalte „Connection“, über welche Adresse er verbunden
   ist bzw. seit wann und warum nicht; gleiche Fehlversuche stehen einmal und
   dann alle 10 Minuten zusammengefasst im Log
+- Gleicher Netzweg für Suche und Verbindung (ab `0.7.8-dev.2`): die Suche
+  merkt sich je gefundenem PC, auf welchem eigenen Adapter die Antwort ankam;
+  Verbindung, Ping, Update-Angebot und Zwischenablage-Kanal binden zuerst an
+  diesen Adapter (bzw. den zuletzt funktionierenden) und probieren sonst die
+  anderen Adapter ins selbe Netz. Der Weg wird bei jeder Verbindung neu
+  geprüft (zu Hause WLAN, unterwegs VPN), der PC bleibt derselbe Eintrag.
+  Die Peers-Seite nennt den Adapter, Fehlschläge stehen je Adapter da, die
+  Firewall wird nur vermutet, wenn kein Adapter eine Antwort bekam; zwei
+  Adapter im selben Netz (z. B. WLAN und WireGuard) meldet die Diagnose
 - Suche zeigt, was drüben läuft (ab `0.7.8-dev.1`): die Liste „Discovered“
   nennt je PC die FlowShift-Version und Variante (installiert, USB-Paket,
   Quellordner; ältere Versionen „unknown (older version)“) und markiert schon
   eingetragene PCs mit „Already added“ statt „Add“. Antwortet ein PC auf die
   Suche, nimmt aber keine Verbindung an, sagen Ping und Spalte „Connection“
   genau das (Suche beantwortet, Verbindung blockiert, Firewall auf dem anderen
-  PC) statt „PC ist aus“. Führen zwei eigene Adapter ins selbe Netz (WLAN und
-  WireGuard mit gleichem /24), bindet die Verbindung nacheinander an jede
-  eigene Adresse dieses Netzes, zuerst an die, über die die Suchantwort kam
+  PC) statt „PC ist aus“; zwei eigene Adapter ins selbe Netz siehe
+  „Gleicher Netzweg“ oben
 - Firewall-Prüfung (ab `0.7.8-dev.1`): beim Start prüft FlowShift, ob TCP und
   UDP 45781 in allen Firewall-Profilen offen sind und keine Sperrregel für
   FlowShifts Python greift; sonst zeigt die Peers-Seite den Grund und den

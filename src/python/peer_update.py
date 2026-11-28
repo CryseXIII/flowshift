@@ -500,9 +500,16 @@ class SocketChannel:
             pass
 
 
-def open_socket_channel(endpoint, hello, connect_timeout=10.0):
-    """Dial the FlowShift port of a paired device and send the package request."""
-    sock = socket.create_connection(endpoint, timeout=connect_timeout)
+def open_socket_channel(endpoint, hello, connect_timeout=10.0, connect=None):
+    """Dial the FlowShift port of a paired device and send the package request.
+
+    ``connect(endpoint, timeout)`` returns the connected socket; the runtime
+    passes one that binds to the adapter of the link (``peer_route``).
+    """
+    if connect is not None:
+        sock = connect(endpoint, connect_timeout)
+    else:
+        sock = socket.create_connection(endpoint, timeout=connect_timeout)
     try:
         send_msg(sock, hello)
     except BaseException:
