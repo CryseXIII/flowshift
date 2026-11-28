@@ -3,6 +3,7 @@ import * as api from '../api.js'
 import ButtonIcon from './ButtonIcon.jsx'
 import UsbPackagePanel from './UsbPackagePanel.jsx'
 import PeerUpdatePanel from './PeerUpdatePanel.jsx'
+import PeerUpdateStates from './PeerUpdateStates.jsx'
 
 const ACTIVE_STATES = new Set([
   'checking', 'downloading', 'waiting_for_idle', 'install_handoff',
@@ -422,10 +423,32 @@ export default function SoftwareUpdateSection() {
             </p>
           )}
 
-          {update.development_mode && (
+          {update.development_mode && update.runtime_layout === 'unpacked_package' && (
+            <div className="update-notice warning" data-testid="update-unpacked-package">
+              <strong>Not installed: FlowShift runs from an unpacked folder</strong>
+              <span>
+                This FlowShift was started straight from an unpacked folder (for example a USB package), not from its
+                program folder Program Files\FlowShift, so it cannot install updates. In that folder double-click
+                install_flowshift.bat once and accept the Windows prompt; your settings are kept and from then on
+                updates install by themselves.
+              </span>
+            </div>
+          )}
+          {update.development_mode && update.runtime_layout !== 'unpacked_package' && (
             <div className="update-notice warning">
               <strong>Development checkout</strong>
               <span>Automatic installation unavailable in development checkout. Download remains available for verification.</span>
+            </div>
+          )}
+          {!update.development_mode && update.elevated === false && (
+            <div className="update-notice warning" data-testid="update-not-elevated">
+              <strong>Updates cannot install: no administrator rights</strong>
+              <span>
+                FlowShift runs without administrator rights, so every install would stop with an error. Start FlowShift
+                with its desktop icon (it starts through the autostart task) or sign out and in again. If this Windows
+                account is not an administrator, run FlowShift-Setup.exe from the GitHub release page once with an
+                administrator; your settings are kept.
+              </span>
             </div>
           )}
 
@@ -570,6 +593,8 @@ export default function SoftwareUpdateSection() {
           </div>
 
           {!update.development_mode && <PeerUpdatePanel />}
+
+          <PeerUpdateStates />
 
           {update.channel === 'development' && !update.development_mode && <UsbPackagePanel />}
         </>

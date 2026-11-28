@@ -1038,6 +1038,13 @@ kbd {
 .update-step.failed { border-color: rgba(231, 76, 60, .5); }
 .update-step.failed i, .update-step.failed .update-step-text { color: var(--red); }
 
+.update-peer-state {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 6px;
+}
+
 .update-notice {
   display: flex;
   flex-direction: column;

@@ -10,6 +10,14 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
+- Task `flowshift-stable-update-alte-usb-fassung` (`0.7.8-dev.4`): the old
+  `0.7.1-dev.6` reads, downloads and hands over the live `v0.7.7` here, so the
+  laptop's failure lies on the laptop (most likely no administrator rights,
+  see `HANDOFF_CURRENT.md`). Open: the exact text on LAPTOP-K85O4NIN (Software
+  Update there, or BOOK-Viktor's box "Update state of the other PCs" once the
+  laptop runs `0.7.8-dev.4`+); WebGUI `SoftwareUpdateSection.test.jsx` and
+  `vite build` (not run here); `MANUAL_TEST_CHECKLIST.md` "Update state of the
+  other PC; stable update of an old USB install".
 - `0.7.8-dev.2` (task `flowshift-verbindung-gleicher-netzweg`): search,
   connection, ping, update and clipboard channel take the same adapter
   (`peer_route.py`). Open: Viktor's check on BOOK-Viktor at home with
