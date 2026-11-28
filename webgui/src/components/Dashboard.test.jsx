@@ -161,6 +161,7 @@ describe('Update of a connected PC', () => {
     render(<Dashboard status={{ device_name: 'PC 1', peers: [peer({ phase: 'ready', remote_install: true, target_version: '0.7.8-dev.3', text: 'Update 0.7.8-dev.3 transferred to PC 2; ready to install from here', since: new Date().toISOString() })] }} onRefresh={refresh} />)
     const button = screen.getByTestId('peer-remote-install')
     expect(button).toHaveTextContent('Install update on PC 2 now')
+    expect(button.querySelector('[data-icon="install"]')).not.toBeNull()
     fireEvent.click(button)
     await waitFor(() => expect(api.requestPeerInstall).toHaveBeenCalledWith('device:cc33dd44'))
     expect(await screen.findByTestId('peer-remote-install-message')).toHaveTextContent('Asked PC 2 to install FlowShift 0.7.8-dev.3')

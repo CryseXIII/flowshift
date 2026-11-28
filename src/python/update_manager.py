@@ -12,6 +12,7 @@ import time
 
 import install_lock
 import update_client
+import update_diagnosis
 from update_download import DownloadError, DownloadedAsset, asset_basename, download_installer
 from update_model import (
     CHANNEL_DEVELOPMENT,
@@ -191,7 +192,7 @@ class UpdateManager:
                  install_retry_interval=2.0, channel_getter=None, token_provider=None,
                  development_check_interval=DEVELOPMENT_CHECK_INTERVAL_SECONDS,
                  stable_check_interval=STABLE_CHECK_INTERVAL_SECONDS,
-                 install_lock_check=None, manual_install_hold=None):
+                 install_lock_check=None, manual_install_hold=None, elevation_check=None):
         if data_dir is None and state_path is None:
             program_data = os.environ.get("PROGRAMDATA") or str(Path.home())
             data_dir = Path(program_data) / "FlowShift"
@@ -235,6 +236,18 @@ class UpdateManager:
             official_install_dir=official_install_dir,
             program_files=program_files,
         )
+        # Why a PC outside Program Files cannot update itself: an unpacked USB
+        # package started from its folder is told apart from a Git checkout.
+        self._runtime_layout = update_diagnosis.runtime_layout(
+            runtime_root or Path(__file__).resolve().parents[2], self._development_mode)
+        # Without administrator rights every install ends in not_elevated; the
+        # page says so before the first try (asked once, it does not change).
+        self._elevated = None
+        if elevation_check is not None:
+            try:
+                self._elevated = bool(elevation_check())
+            except Exception:
+                self._elevated = None
         self._install_lock_check = install_lock_check or (
             lambda: install_lock.is_locked(self.data_dir))
         finished_install = self._resolve_finished_install()
@@ -294,6 +307,8 @@ class UpdateManager:
     def snapshot(self):
         value = self._machine.snapshot()
         value["development_mode"] = self._development_mode
+        value["runtime_layout"] = self._runtime_layout
+        value["elevated"] = self._elevated
         channel = self.channel()
         value["channel"] = channel
         value["source"] = dict(CHANNEL_SOURCES[channel])

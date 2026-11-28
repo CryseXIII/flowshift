@@ -163,6 +163,7 @@ $pythonFiles = @(
     'tray.py',
     'update_client.py',
     'update_credentials.py',
+    'update_diagnosis.py',
     'update_download.py',
     'update_handoff.py',
     'update_manager.py',

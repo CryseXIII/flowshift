@@ -49,6 +49,7 @@ import firewall_rules
 import autostart
 import wheel_gesture as wg
 import update_credentials
+import update_diagnosis
 import update_handoff
 import usb_package
 import peer_update
@@ -2573,6 +2574,64 @@ def _update_status_event(_snapshot):
         web_api.publish_event({"type": "status_update"})
     except Exception:
         pass
+    if isinstance(_snapshot, dict):
+        _broadcast_update_diagnosis(_snapshot)
+
+
+# ── Update state for the paired PCs (update_diagnosis.py, Viktor 28.11.) ───
+# Each PC tells the paired PCs it is connected to how its own updates stand,
+# so nobody has to walk to the other PC to read its Software Update page.
+_remote_update_diagnoses = update_diagnosis.RemoteDiagnoses()
+_update_diagnosis_broadcaster = update_diagnosis.Broadcaster()
+
+
+def _local_update_diagnosis(snapshot=None):
+    manager = _update_manager
+    if snapshot is None:
+        if manager is None:
+            return None
+        try:
+            snapshot = manager.snapshot()
+        except Exception:
+            return None
+    with istate.lock:
+        settings = config_store.normalize_updates(istate.config.get("updates"))
+    return update_diagnosis.build(
+        snapshot, app_version=version.APP_VERSION, variant=install_variant(),
+        settings=settings, layout=snapshot.get("runtime_layout") or update_diagnosis.LAYOUT_INSTALLED)
+
+
+def _paired_link_identities():
+    with istate.lock:
+        identities = [link["identity"] for link in istate.peers.values()
+                      if link.get("inbound") or link.get("outbound")]
+    peers, own = _configured_peers(), _own_device_id()
+    return [ident for ident in identities if peer_update.trusted_peer(peers, ident, own) is not None]
+
+
+def _send_update_diagnosis(identity, msg=None):
+    msg = msg or _local_update_diagnosis()
+    if msg is None:
+        return
+    try:
+        _clip_send(identity, msg)
+    except Exception as e:
+        log("DEBUG", f"update diagnosis not sent to {identity}: {e!r}")
+
+
+def _broadcast_update_diagnosis(snapshot):
+    """Send the changed update state to every connected paired PC (own thread)."""
+    try:
+        msg = _local_update_diagnosis(snapshot)
+    except Exception:
+        return
+    if msg is None or not _update_diagnosis_broadcaster.changed(msg):
+        return
+
+    def send_all():
+        for identity in _paired_link_identities():
+            _send_update_diagnosis(identity, msg)
+    threading.Thread(target=send_all, name="FlowShiftUpdateDiagnosis", daemon=True).start()
 
 
 def _critical_update_readiness():
@@ -2600,6 +2659,7 @@ def _init_update_manager():
         channel_getter=lambda: config_store.normalize_updates(
             istate.config.get("updates"))["channel"],
         token_provider=update_credentials.token_provider(_update_credentials),
+        elevation_check=update_handoff.is_elevated,
     )
     log("INFO", f"update manager initialized state={_update_manager.snapshot()['state']} "
                 f"data_dir={data_dir}")
@@ -2756,7 +2816,7 @@ def _offer_peer_update(identity, remote_version, name):
             log("INFO", f"peer update: offer to {name} not sent: {exc!r}")
             return
         if _peer_update_monitor is not None:
-            # A receiver of 0.7.8-dev.3 or newer answers every offer; silence
+            # A receiver of 0.7.8-dev.5 or newer answers every offer; silence
             # is shown as "no answer" with the likely causes.
             _peer_update_monitor.on_offer_sent(identity, name, msg["version"])
 
@@ -4644,6 +4704,9 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
             # After an update from that PC: tell it how it ended.
             _peer_update.on_peer_linked(identity, peer_update.trusted_peer(
                 _configured_peers(), identity, _own_device_id()))
+        if peer_update.trusted_peer(_configured_peers(), identity, _own_device_id()) is not None:
+            # How this PC's own updates stand, for that PC's Software Update page.
+            _send_update_diagnosis(identity)
 
         # Read loop: timeout-tolerant, checks shutdown regularly.
         while not _shutdown_event.is_set() and not (stop_event and stop_event.is_set()):
@@ -4745,6 +4808,14 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
                         _configured_peers(), identity, _own_device_id()) is not None
                         or peer_update.is_decline_only(msg)):
                     _peer_update_monitor.on_status(identity, name, msg)
+            elif msg.get("type") == update_diagnosis.T_DIAGNOSIS:
+                # That PC's own update state (display only); only from paired devices.
+                if peer_update.trusted_peer(
+                        _configured_peers(), identity, _own_device_id()) is not None:
+                    if _remote_update_diagnoses.on_message(identity, msg):
+                        log("INFO", f"update state of {name}: "
+                                    f"{update_diagnosis.describe(update_diagnosis.validate(msg)) or 'no problem'}")
+                        web_api.publish_event({"type": "status_update"})
             elif msg.get("type") in rprev.MESSAGE_TYPES or msg.get("type") in pstream.MESSAGE_TYPES:
                 _handle_preview_message(identity, conn, name, msg, {
                     "identity": identity,
@@ -5931,6 +6002,11 @@ def build_status_snapshot():
                 # Update of this peer from this PC: older version, transfer %,
                 # installing, restarting, back with version Y, or failed.
                 "update": _peer_update_monitor.view(ident) if _peer_update_monitor is not None else None,
+                # That PC's own update state (version, channel, last check and
+                # problem) as it reported it, or why it reports none.
+                "update_diagnosis": _remote_update_diagnoses.view(
+                    ident, conn.get("version", {}).get("app_version", "") if isinstance(conn, dict) else None,
+                    connected),
                 "capabilities": selected_slot.get("capabilities") if selected_slot else None,
                 # Remote preview of that PC: sends its picture, too old, or off there.
                 "remote_preview": (_peer_preview_view(selected_slot.get("capabilities"))

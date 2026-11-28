@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import * as api from '../api.js'
+import ButtonIcon from './ButtonIcon.jsx'
 import { HotkeyConflictBanner, HotkeyStatusList, CLIPBOARD_SLOTS, WHEEL_SLOTS } from './HotkeyStatus.jsx'
 
 export default function Dashboard({ status, onRefresh }) {
@@ -314,11 +315,11 @@ export function PeerUpdateState({ update, identity, name, onRefresh }) {
         <span>{update.text}</span>
       </div>
       {update.remote_install && (
-        <button type="button" className="btn btn-primary btn-sm" style={{ marginTop: 4 }}
+        <button type="button" className="btn btn-primary btn-sm peer-remote-install" style={{ marginTop: 4 }}
           onClick={install} disabled={busy} data-testid="peer-remote-install"
           title={`Install FlowShift ${update.target_version || ''} on ${name || 'the other PC'} now; it restarts when nobody works on it`}
           aria-label={`Install update on ${name || 'the other PC'} now`}>
-          Install update on {name || 'the other PC'} now
+          <ButtonIcon name="install" /> Install update on {name || 'the other PC'} now
         </button>
       )}
       {message && <div className="update-muted" role="status" data-testid="peer-remote-install-message">{message}</div>}

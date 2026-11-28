@@ -330,7 +330,7 @@ are moved the same way (`runtime_model.migrate_peer_identities`). An entry with
 another device ID, or a device ID that a second entry already holds, is never
 changed.
 
-Since `0.7.8-dev.3` a device that calls in (or offers an update) without being
+Since `0.7.8-dev.5` a device that calls in (or offers an update) without being
 in the list starts a check of every entry typed in by address without device
 ID: this PC pings that address (`tray._verify_address_entries`, at most every
 2 minutes per entry, failures logged as INFO) and the pong fills in the device
@@ -339,7 +339,7 @@ what answers at the address the user typed in does (the same trust as an own
 connection, until secured pairing,
 [Karte 722](http://kanban.thegoodhunter.vps/tasks/722)).
 
-Update messages added in `0.7.8-dev.3` (older PCs ignore them):
+Update messages added in `0.7.8-dev.5` (older PCs ignore them):
 `peer_update_status` with `state: "idle"` and `declined: {code, pairing}`
 answers an offer or install request that is not taken (`not_paired` with
 `pairing` `address_entry`/`missing`, `development_version_not_allowed`,
@@ -458,6 +458,39 @@ and `display` (set by the WebGUI once the browser loaded the picture). Answer
 `{ok, steps[], image: "data:image/jpeg;base64,...", width, height,
 fps_possible, message}`; `ok` is true when capture, encoding, loopback and
 window work.
+
+### `peer_update_diagnosis` (own update state, both directions, since `0.7.8-dev.4`)
+
+Each PC sends its own update state to a paired PC (`peer_update.trusted_peer`)
+right after the hello and again whenever it changes
+(`update_diagnosis.Broadcaster`, download progress does not count). Display
+only; the receiver accepts it only from paired devices and shows it under
+Settings > Software Update > "Update state of the other PCs"
+(`GET /api/status` `peers[].update_diagnosis`).
+
+```json
+{"type": "peer_update_diagnosis", "version": "0.7.8", "variant": "usb",
+ "layout": "installed", "channel": "stable", "automatic": true, "policy": "install",
+ "state": "error", "latest_version": "0.7.9",
+ "last_check_at": "2026-11-28T18:55:00Z", "last_successful_check_at": "2026-11-28T18:55:00Z",
+ "elevated": false,
+ "error": {"code": "not_elevated", "operation": "install", "at": "2026-11-28T18:55:10Z",
+           "message": "..."},
+ "last_install": {"result": "rolled_back", "from_version": "0.7.8", "to_version": "0.7.9",
+                  "cause": "installer_failed", "finished_at": "...", "installed": false},
+ "text": "The last install failed: ..."}
+```
+
+`variant` `installed`/`usb`/`source`, `layout` `installed`/`unpacked_package`
+/`source_checkout`, `elevated` whether the runtime has administrator rights
+(else every install ends in `not_elevated`). No paths, log lines or access
+data. `update_diagnosis.validate` drops every field that is not a known value,
+a version, a time or a code (`[a-z0-9_:.-]`, 64 characters); messages are
+bounded to 200 characters, `text` to 600, control characters removed. The
+receiver words the codes it knows itself and uses `text` only for codes of a
+newer sender. Older PCs ignore the message (no `else` in their read loop) and
+send none; for a connected PC without a report the row says which version it
+runs and that `0.7.8` or newer reports its state.
 
 ### Clipboard messages (see [clipboard.md](clipboard.md))
 

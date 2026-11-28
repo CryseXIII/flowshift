@@ -148,7 +148,7 @@ RESTART_ESTIMATE_SECONDS = 90
 # A record of the last handoff older than this is not reported again.
 REPORT_MAX_AGE_SECONDS = 24 * 3600
 MAX_MESSAGE_LENGTH = 300
-# Since 0.7.8-dev.3 every receiver answers an offer (accepted, waits for a
+# Since 0.7.8-dev.5 every receiver answers an offer (accepted, waits for a
 # click, declined with the reason). A receiver that stays silent this long
 # after an offer is older and declined it without saying why.
 OFFER_ANSWER_SECONDS = 20.0
@@ -913,7 +913,7 @@ class PeerUpdateController:
 
     def _decline(self, identity, version, code, pairing=None):
         """Tell the offering PC why nothing happens with its offer (since
-        0.7.8-dev.3; before, the sender saw nothing at all)."""
+        0.7.8-dev.5; before, the sender saw nothing at all)."""
         if self._report_fn is None or not identity:
             return False
         declined = {"code": code}
@@ -1560,7 +1560,7 @@ PEER_FAILED = "failed"
 PEER_UPDATE_ONLY = "update_only"
 # The receiver said why nothing happens with the offer (``declined``).
 PEER_DECLINED = "declined"
-# No answer within OFFER_ANSWER_SECONDS: a receiver older than 0.7.8-dev.3
+# No answer within OFFER_ANSWER_SECONDS: a receiver older than 0.7.8-dev.5
 # that declined without saying why (or waits for a click there).
 PEER_NO_ANSWER = "no_answer"
 # Phases in which "Install update on <PC> now" can start the install there.

@@ -15,6 +15,7 @@ vi.mock('../api.js', () => ({
   getPeerUpdate: vi.fn(),
   savePeerUpdateSettings: vi.fn(),
   peerUpdateAction: vi.fn(),
+  getStatus: vi.fn(),
 }))
 
 function update(overrides = {}) {
@@ -62,6 +63,61 @@ describe('SoftwareUpdateSection', () => {
     api.installUpdate.mockResolvedValue({ status: 'queued', message: 'Install queued' })
     api.saveUpdateSettings.mockResolvedValue({ ok: true })
     api.getPeerUpdate.mockResolvedValue({ ok: true, peer_update: { state: 'idle', policy: 'notify', allow_development: false, channel: 'stable', installed_version: '0.4.0', offer: null, log: [] } })
+    api.getStatus.mockResolvedValue({ peers: [] })
+  })
+
+  it('tells an unpacked USB package apart from a development checkout', async () => {
+    api.getUpdateStatus.mockResolvedValue(response({
+      development_mode: true,
+      runtime_layout: 'unpacked_package',
+      blocked_reason: 'development_checkout',
+    }))
+    render(<SoftwareUpdateSection />)
+
+    expect(await screen.findByTestId('update-unpacked-package')).toHaveTextContent('double-click install_flowshift.bat once')
+    expect(screen.queryByText('Development checkout')).toBeNull()
+  })
+
+  it('warns before the first install when FlowShift has no administrator rights', async () => {
+    api.getUpdateStatus.mockResolvedValue(response({ elevated: false }))
+    render(<SoftwareUpdateSection />)
+
+    expect(await screen.findByTestId('update-not-elevated')).toHaveTextContent('no administrator rights')
+  })
+
+  it('shows the update state another PC reported, and why an old PC reports none', async () => {
+    api.getStatus.mockResolvedValue({
+      peers: [
+        {
+          identity: 'device:aa', name: 'LAPTOP-K85O4NIN',
+          update_diagnosis: {
+            available: true, connected: true, version: '0.7.8', variant: 'usb', channel: 'stable',
+            automatic: true, policy: 'install', last_check_at: '2026-11-28T18:55:00Z',
+            latest_version: '0.7.9', problem: 'x',
+            text: 'The last install failed: FlowShift runs there without administrator rights, so it cannot install.',
+            error: { code: 'not_elevated', operation: 'install', at: '2026-11-28T18:55:10Z' },
+          },
+        },
+        {
+          identity: 'device:bb', name: 'OLD-PC',
+          update_diagnosis: {
+            available: false, connected: true, version: '0.7.1-dev.6',
+            text: 'FlowShift 0.7.1-dev.6 on that PC does not report its update state over the connection yet',
+          },
+        },
+        { identity: 'device:cc', name: 'NOT-CONNECTED', update_diagnosis: null },
+      ],
+    })
+    render(<SoftwareUpdateSection />)
+
+    const rows = await screen.findAllByTestId('peer-update-state-row')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('LAPTOP-K85O4NIN: FlowShift 0.7.8 (installed from a USB package)')
+    expect(rows[0]).toHaveTextContent('Channel Stable (GitHub); automatic updates download and install automatically')
+    expect(rows[0]).toHaveTextContent('without administrator rights')
+    expect(rows[1]).toHaveTextContent('OLD-PC: FlowShift 0.7.1-dev.6')
+    expect(rows[1]).toHaveTextContent('does not report its update state')
+    expect(screen.queryByText(/NOT-CONNECTED/)).toBeNull()
   })
 
   it('renders installed/latest status, controls, and plaintext release notes', async () => {
