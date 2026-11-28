@@ -2,7 +2,69 @@
 
 ## Release state
 
-- Current version: `0.7.8-dev.1` (`v0.7.7` is tagged, so main goes on
+- Current version: `0.7.8-dev.2` (`v0.7.7` is tagged, so main goes on
+  towards `v0.7.8`; `0.7.8-dev.1` is task
+  `flowshift-usb-firewall-und-peer-version`, merged in below). Task `flowshift-verbindung-gleicher-netzweg`
+  (Viktor 28.11. 18:03, log of BOOK-Viktor `0.7.7-dev.1`: home WLAN
+  192.168.8.127/24 and WireGuard 192.168.8.201/24 at the same time; the scan
+  found LAPTOP-K85O4NIN 192.168.8.18 "via vpn", then 509 connects timed out
+  and the Peers page blamed the Windows Firewall; with WireGuard off it
+  connected at once). Cause: search and connection took different adapters.
+  - New pure module `peer_route.py`: `own_adapters` (lan_scan rows + `vpn`
+    flag by name or 100.64/10), `bind_order(host, adapters, preferred)` (own
+    addresses to bind to: preferred ones that this PC still has and that lead
+    to the host, then the other adapters into the host's network, non-VPN
+    first; `""` = Windows chooses, added when at most one adapter leads
+    there), `remembered_way`/`remember_way` (`peer["route"]`: local_address,
+    adapter, host, port, at; the entry stays the same device ID),
+    `ScanAnswers` (in memory, 6 h), `failure_text` (per address and adapter;
+    the firewall sentence only when no adapter got an answer),
+    `same_network_hints`, `route_source` (UDP connect, nothing sent).
+  - Search (`lan_scan.scan`): unicast targets inside an adapter's network are
+    asked from that adapter's socket (from each, with two adapters into the
+    same network), others from the unbound socket; every found PC carries
+    `local_address` and `answered_on` (own addresses that got an answer);
+    `route_source` names the own address for answers on the unbound socket.
+    `web_api._scan_broadcast` hands the result to `tray.note_scan_answers`.
+  - Every dial binds the socket: connector (`_peer_connect_ways`: each
+    candidate address once per own address of `_peer_bind_order`: link
+    address, newer of remembered way and search answer, the older, the other
+    adapters), ping (`_dial_peer`), update from a connected PC
+    (`peer_update.open_socket_channel(connect=)`), clipboard data channel
+    (`_clip_open_channel`). The preview runs on the link, so it takes the
+    link's way. The order is rebuilt on every connection: a way this PC no
+    longer has (WLAN left, VPN off) is skipped; the first working one is
+    remembered (also when Windows chose, via `getsockname`).
+  - Surface: `peers[].way` (`local_address`, `adapter` of the running link,
+    `remembered`), `reach.last_ok.local_address/adapter`, failure text per
+    adapter; ping result `local_address`/`adapter`, failure `ping_hint` per
+    adapter; scan rows `local_address`; Diagnostics `network_adapters`,
+    `network_hints`, section "Network" in the report and an info box on the
+    Diagnostics page. `peer_reach` timeout text no longer names a firewall;
+    streaks are kept per (address, own address).
+  - Overlap with task `flowshift-usb-firewall-und-peer-version` (merged from
+    main): its point 4 runs on `peer_route.bind_order` only. Its
+    `peer_reach.source_addresses`/`with_sources` are removed (their tests in
+    `test_firewall_rules.SourceAddressTests` now check `bind_order`; one
+    adapter binds to it, then `""`). Kept from it: `_open_peer_socket`,
+    `_source_hints` (in-memory last working own address, also for typed-in
+    peers without `peer["route"]`), `peer_discovery.SCAN_ANSWERS` (blocked
+    text); `tray._peer_scan_answer` takes the newer of both search stores.
+    Labels: `over <adapter> (<address>)`, `from <address>` without adapter
+    name. Scan `via` is `broadcast` when an adapter socket got the answer.
+    Firewall text after a search answer: when no adapter got a TCP answer
+    `peer_route.failure_text` now says the UDP search gets through but TCP
+    does not, Windows Firewall most likely blocks it (was "no firewall");
+    with a refused/closed answer still no firewall.
+  - Tests: new `test_peer_route.py` (adapter choice, remembered way, search
+    answers, texts, Diagnostics, and `tray.connect_one`/`ping_peer`/update
+    channel against socket stand-ins: Viktor's case WLAN+WireGuard, failing
+    first way, switch to VPN on the road), `test_lan_scan.py` (two adapters
+    into one network), `test_peer_discovery.py` adjusted. WebGUI
+    `PeersPanel.test.jsx` (adapter in the connection column) written, not
+    run here. Manual: `MANUAL_TEST_CHECKLIST.md` "Same way for search and
+    connection".
+- Before: `0.7.8-dev.1` (`v0.7.7` is tagged, so main goes on
   towards `v0.7.8`). Task `flowshift-usb-firewall-und-peer-version` (Viktor
   28.11. 17:51: LAPTOP-K85O4NIN answered the search, every connect and ping
   from BOOK-Viktor timed out, the Peers page said the PC may be off):
@@ -31,9 +93,9 @@
     PC that answered the search says "answered the network search ..., Windows
     Firewall on that PC most likely blocks it" (`reach.blocked`,
     `search_answered`).
-  - `peer_reach.source_addresses`/`with_sources`: with two own adapters into
-    the network of the peer, connector and ping bind to each own address in
-    turn (search answer's way or last working first, then non-VPN, then VPN).
+  - Two own adapters into the network of the peer: connector and ping bind
+    to each own address in turn (since the merge with `0.7.8-dev.2` through
+    `peer_route.bind_order`, see above).
   - Open: live check with two PCs (`MANUAL_TEST_CHECKLIST.md` "Search
     answered, connection blocked ..."), WebGUI tests and build on a machine
     with the toolchain.

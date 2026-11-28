@@ -10,6 +10,15 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
+- `0.7.8-dev.2` (task `flowshift-verbindung-gleicher-netzweg`): search,
+  connection, ping, update and clipboard channel take the same adapter
+  (`peer_route.py`). Open: Viktor's check on BOOK-Viktor at home with
+  WireGuard on and off and on the road over VPN
+  (`MANUAL_TEST_CHECKLIST.md` "Same way for search and connection"); WebGUI
+  test `PeersPanel.test.jsx` on a machine with `node_modules`. Merged with
+  `flowshift-usb-firewall-und-peer-version`: its point 4 now runs on
+  `peer_route.bind_order` only (`peer_reach.source_addresses`/`with_sources`
+  removed, see `HANDOFF_CURRENT.md`).
 - `v0.7.7` is tagged; main is `0.7.8-dev.1` for `v0.7.8` (task
   `flowshift-usb-firewall-und-peer-version`: firewall check and `Set up
   firewall` button, version/variant in the search answer, "search answered,

@@ -263,7 +263,7 @@ class TrayConnectorTests(unittest.TestCase):
         self.assertEqual(_FakeSocket.binds, ["192.168.8.127"])  # WLAN before the VPN adapter
         self.assertEqual(self.handled[0]["addr"], (BETTINA_LAN, 45781))
         texts = [msg for level, msg in self.logs if level == "INFO"]
-        self.assertTrue(any("connected via 192.168.8.18:45781 (LAN) from 192.168.8.127" in t for t in texts))
+        self.assertTrue(any("connected via 192.168.8.18:45781 (LAN) over WLAN (192.168.8.127)" in t for t in texts))
         self.assertEqual(tray._source_hints.get(BETTINA_LAN), "192.168.8.127")
 
     def test_search_answer_way_is_tried_first_and_blocked_text_names_the_firewall(self):
