@@ -211,6 +211,12 @@ python tray.py --tray
    Tailscale, VPN) and, with Tailscale running, under the Tailscale device of
    the same name; the column "Connection" on the Peers page says over which
    address it is connected, or since when and why not.
+   With two adapters into the same network (home WLAN and WireGuard at the
+   same time) FlowShift dials over the adapter the search answer came in on,
+   then the others, and remembers the first that works; the column
+   "Connection" names it (`over WLAN (192.168.8.127)`), Diagnostics shows a
+   hint, and a failure lists every adapter with its reason (the firewall is
+   only suspected when no adapter got any answer).
 3. Assign hotkeys (WebGUI Settings). Each peer gets a `Ctrl+Alt+<n>` forward hotkey;
    `Ctrl+Alt+0` returns input to the local machine.
 4. Press a peer's hotkey to forward keyboard/mouse to it; press it again or
@@ -473,6 +479,7 @@ their next start); the others see "Update available" in Software Update.
 |---|---|
 | Device not found | Check firewall (UDP/TCP 45781), same subnet; over a VPN enter the address on the Peers page |
 | Ping fails over WireGuard/Tailscale | Windows treats the VPN as a "Public" network: the installer's rules `FlowShift (TCP)`/`FlowShift (UDP)` allow 45781 for all profiles (`-Profile Any`); a block rule for Python/FlowShift under Inbound Rules wins over them; with Tailscale the ACL must allow both PCs |
+| Scan finds the PC, connection times out | Two adapters into the same network (WLAN and WireGuard): since `0.7.8-dev.2` FlowShift binds to the adapter the search answer came in on and tries the others; Diagnostics shows the hint. If every adapter still fails, turn the VPN off at home |
 | Cannot connect | Confirm the peer runs `tray.py --tray`, correct IP/port |
 | Hotkey shows "(ungültig)" | Its target peer was removed; reassign or reset hotkeys |
 | Input not injected into elevated app | Run the runtime as Administrator |

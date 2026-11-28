@@ -32,6 +32,7 @@ import input_trigger as it
 import lan_scan
 import overlay_actions as oact
 import peer_discovery as pdisc
+import peer_route
 import remote_preview as rprev
 import runtime_model as rm
 import update_credentials
@@ -723,9 +724,16 @@ def _scan_broadcast(port, timeout=lan_scan.DEFAULT_TIMEOUT, local_device_id="",
     ``via`` says how it answered. Appends the adapter rows to ``searched``.
     """
     found, rows = lan_scan.scan(port, _scan_adapters(), timeout, local_device_id,
-                                unicast=unicast_targets)
+                                unicast=unicast_targets, route_source=peer_route.route_source)
     if searched is not None:
         searched.extend(rows)
+    # The connection later dials each PC from the adapter its answer came in on.
+    note = _r("note_scan_answers")
+    if note:
+        try:
+            note(found)
+        except Exception:
+            pass
     return found
 
 
@@ -1963,7 +1971,8 @@ def make_api_handler():
                             return
                         host, port = target or (None, None)
                         self._json({"error": f"ping failed: {e}",
-                                    "message": pdisc.ping_failure_hint(e, host, port)}, 502)
+                                    "message": getattr(e, "ping_hint", None)
+                                    or pdisc.ping_failure_hint(e, host, port)}, 502)
 
                 elif path == "/api/diagnostics":
                     istate = _r("istate")
@@ -1976,6 +1985,7 @@ def make_api_handler():
                             "clipboard_progress": mgr.progress_snapshot() if mgr else {},
                             "source": "web_gui",
                         } if istate else None,
+                        adapters=_scan_adapters(),
                     )
                     ok, problems = diag.diagnostics_ok(snapshot)
                     report = diag.format_diagnostics_report(snapshot)

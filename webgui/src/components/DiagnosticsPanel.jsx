@@ -5,6 +5,8 @@ export default function DiagnosticsPanel({ status, onRefresh }) {
   const [report, setReport] = useState('')
   const [ok, setOk] = useState(null)
   const [problems, setProblems] = useState([])
+  // Two own adapters in the same network (WLAN and WireGuard at home, Viktor 28.11.).
+  const [networkHints, setNetworkHints] = useState([])
   const [loading, setLoading] = useState(false)
   const [msg, setMsg] = useState(null)
   const [overlayLoading, setOverlayLoading] = useState(false)
@@ -39,6 +41,7 @@ export default function DiagnosticsPanel({ status, onRefresh }) {
       setReport(r.report || '')
       setOk(r.ok)
       setProblems(r.problems || [])
+      setNetworkHints(r.diagnostics?.network_hints || [])
       if (!r.ok && r.problems?.length) {
         setMsg({ type: 'error', text: `${r.problems.length} problem(s) found` })
       } else {
@@ -70,6 +73,13 @@ export default function DiagnosticsPanel({ status, onRefresh }) {
           {msg.text}
         </div>
       )}
+
+      {networkHints.map((hint) => (
+        <div key={hint} className="msg-box info" data-testid="network-hint">
+          <i className="fas fa-network-wired" />
+          {hint}
+        </div>
+      ))}
 
       <div className="settings-group">
         <h3><i className="fas fa-window-restore" /> Overlay Host Foundation</h3>

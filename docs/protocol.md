@@ -634,7 +634,22 @@ also to `reply_port` on the same host, which the firewall rule for UDP
 { "type": "discover_reply", "device_id": "b5c6d7e8", "display_name": "Surface-Viktor",
   "port": 45781, "screen": { ... } }
 ```
-`/api/peers/scan` returns `peers` (with `adapter`), `adapters` (per adapter
+Since `0.7.8-dev.2` a unicast target inside an adapter's network is asked
+from that adapter's socket (from each of them when two adapters lead into
+the same network, e.g. WLAN and WireGuard), the others from the unbound
+socket. Each found device carries `local_address` (own address its first
+answer came in on; for the unbound socket the route source of a UDP
+`connect`) and `answered_on` (`[{ "address", "adapter" }]`). The runtime keeps
+these per device (`peer_route.ScanAnswers`, 6 h) and binds every TCP dial to
+that peer (link, ping, update channel, clipboard data channel) to an own
+address in the order of `peer_route.bind_order`: the address of a running
+link, the newer of the remembered way (`peer["route"]`: `local_address`,
+`adapter`, `host`, `port`, `at`) and the search answer, the other adapters
+into the peer's network (non-VPN first); `""` (Windows chooses) only when at
+most one adapter leads there. The first working way is stored in
+`peer["route"]`; the order is rebuilt on every connection.
+
+`/api/peers/scan` returns `peers` (with `adapter`, `local_address`), `adapters` (per adapter
 `name`, `address`, `prefix`, `broadcast`, `mask_known`, `status` `sent`,
 `point_to_point` or `failed`) and `adapters_text`.
 

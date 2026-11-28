@@ -38,6 +38,15 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   zeigt je Peer in der Spalte „Connection“, über welche Adresse er verbunden
   ist bzw. seit wann und warum nicht; gleiche Fehlversuche stehen einmal und
   dann alle 10 Minuten zusammengefasst im Log
+- Gleicher Netzweg für Suche und Verbindung (ab `0.7.8-dev.2`): die Suche
+  merkt sich je gefundenem PC, auf welchem eigenen Adapter die Antwort ankam;
+  Verbindung, Ping, Update-Angebot und Zwischenablage-Kanal binden zuerst an
+  diesen Adapter (bzw. den zuletzt funktionierenden) und probieren sonst die
+  anderen Adapter ins selbe Netz. Der Weg wird bei jeder Verbindung neu
+  geprüft (zu Hause WLAN, unterwegs VPN), der PC bleibt derselbe Eintrag.
+  Die Peers-Seite nennt den Adapter, Fehlschläge stehen je Adapter da, die
+  Firewall wird nur vermutet, wenn kein Adapter eine Antwort bekam; zwei
+  Adapter im selben Netz (z. B. WLAN und WireGuard) meldet die Diagnose
 - Hotkey-gesteuertes Weiterleiten von Tastatur + Maus (`SendInput`) auf Windows
 - Stabile Peer-Identität (`device_id`, sonst Endpoint) und Hotkey-Bindung ohne
   Listenindex-Drift; ein per IP eingetragener Peer bekommt seine `device_id`,

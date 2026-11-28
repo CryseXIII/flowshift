@@ -145,7 +145,9 @@ class ScanTest(unittest.TestCase):
         found, _ = self.scan()
         self.assertEqual(found, [{"name": "PC2", "host": "192.168.1.40", "port": 45781,
                                   "device_id": "pc2", "adapter": "WLAN (192.168.0.23/23)",
-                                  "via": "broadcast"}])
+                                  "via": "broadcast", "local_address": "192.168.0.23",
+                                  "answered_on": [{"address": "192.168.0.23",
+                                                   "adapter": "WLAN (192.168.0.23/23)"}]}])
 
     def test_unicast_targets_are_asked_directly_and_keep_their_way(self):
         # Tailscale PC: no broadcast reaches it, the direct request does.
@@ -155,12 +157,54 @@ class ScanTest(unittest.TestCase):
                                  clock=self.clock, sleep=self.clock.sleep,
                                  unicast=[{"host": "100.101.1.3", "via": "tailscale"},
                                           {"host": "100.101.1.3", "via": "vpn"},
-                                          {"host": "10.8.0.9", "via": "vpn"}])
+                                          {"host": "10.8.0.9", "via": "vpn"}],
+                                 route_source=lambda host: "100.101.1.2")
         direct = self.net.sockets[0]
         self.assertEqual(direct.bound, ("0.0.0.0", 0))
-        self.assertEqual([a for _, a in direct.sent], [("100.101.1.3", 45781), ("10.8.0.9", 45781)])
+        self.assertEqual([a for _, a in direct.sent], [("100.101.1.3", 45781)])
         self.assertTrue(direct.closed)
-        self.assertEqual([(f["device_id"], f["via"]) for f in found], [("pc3", "tailscale")])
+        # 10.8.0.9 lies in the WireGuard network: asked from that adapter's socket.
+        wireguard = [s for s in self.net.sockets if s.bound == ("10.8.0.2", 0)][0]
+        self.assertIn(("10.8.0.9", 45781), [a for _, a in wireguard.sent])
+        self.assertEqual([(f["device_id"], f["via"], f["local_address"]) for f in found],
+                         [("pc3", "tailscale", "100.101.1.2")])
+
+    def test_two_adapters_into_the_same_network_each_answer_is_kept(self):
+        # BOOK-Viktor 28.11.: WLAN 192.168.8.127/24 and WireGuard 192.168.8.201/24.
+        self.adapters = lan_scan.adapter_networks([
+            {"address": "192.168.8.127", "prefix": 24, "name": "WLAN"},
+            {"address": "192.168.8.201", "prefix": 24, "name": "WireGuard"},
+        ])
+        self.net.answers[("192.168.8.127", "192.168.8.255")] = [
+            (reply("lap", "LAPTOP"), ("192.168.8.18", 45781))]
+        self.net.answers[("192.168.8.201", "192.168.8.18")] = [
+            (reply("lap", "LAPTOP"), ("192.168.8.18", 45781))]
+        found, _ = lan_scan.scan(45781, self.adapters, 3.0, "laptop",
+                                 socket_factory=self.net.factory, inbox=self.inbox,
+                                 clock=self.clock, sleep=self.clock.sleep,
+                                 unicast=[{"host": "192.168.8.18", "via": "vpn"}])
+        # No unbound socket: the host lies in both adapter networks.
+        self.assertNotIn(("0.0.0.0", 0), [s.bound for s in self.net.sockets])
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["local_address"], "192.168.8.127")
+        self.assertEqual([a["address"] for a in found[0]["answered_on"]],
+                         ["192.168.8.127", "192.168.8.201"])
+
+    def test_answer_on_the_flowshift_port_with_two_adapters_leaves_the_address_open(self):
+        self.adapters = lan_scan.adapter_networks([
+            {"address": "192.168.8.127", "prefix": 24, "name": "WLAN"},
+            {"address": "192.168.8.201", "prefix": 24, "name": "WireGuard"},
+        ])
+
+        def deliver(seconds):
+            self.inbox.deliver(reply("lap"), ("192.168.8.18", 45781))
+            self.clock.now += seconds
+
+        found, _ = lan_scan.scan(45781, self.adapters, 3.0, "laptop",
+                                 socket_factory=self.net.factory, inbox=self.inbox,
+                                 clock=self.clock, sleep=deliver)
+        self.assertEqual(found[0]["local_address"], "")
+        self.assertEqual(found[0]["answered_on"], [])
 
     def test_reply_on_the_flowshift_port_counts_and_duplicates_and_self_are_dropped(self):
         self.net.answers[("192.168.0.23", "192.168.1.255")] = [

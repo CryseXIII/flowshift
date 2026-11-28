@@ -124,4 +124,11 @@ describe('PeersPanel connection column', () => {
     expect(reachText({ connected: false, reach: {} })).toBe('Not connected.')
     expect(reachText(null)).toBe('')
   })
+
+  it('names the own adapter the link runs over', () => {
+    expect(reachText({ connected: true, remote: ['192.168.8.18', 45781], way: { adapter: 'WLAN (192.168.8.127)' }, reach: {} }))
+      .toBe('Connected via 192.168.8.18:45781 over WLAN (192.168.8.127).')
+    expect(reachText({ connected: false, reach: { last_ok: { host: '192.168.8.18', port: 45781, via: 'lan', at: 1764230400, adapter: 'WLAN (192.168.8.127)' } } }))
+      .toContain('via 192.168.8.18:45781 (LAN) over WLAN (192.168.8.127)')
+  })
 })
