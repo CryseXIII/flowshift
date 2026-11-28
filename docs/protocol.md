@@ -632,8 +632,14 @@ also to `reply_port` on the same host, which the firewall rule for UDP
 45781 lets in; the discovery listener hands it to the running scan):
 ```json
 { "type": "discover_reply", "device_id": "b5c6d7e8", "display_name": "Surface-Viktor",
-  "port": 45781, "screen": { ... } }
+  "port": 45781, "screen": { ... }, "version": "0.7.8-dev.1", "variant": "usb" }
 ```
+`version` and `variant` (`installed`, `usb` = last install or update from a
+USB package, `source` = not the official install folder) exist since
+`0.7.8-dev.1`; older PCs send neither, the scan reports `""` and the Peers
+page shows "unknown (older version)". Odd values are dropped
+(`lan_scan.clean_version` / `clean_variant`).
+
 Since `0.7.8-dev.2` a unicast target inside an adapter's network is asked
 from that adapter's socket (from each of them when two adapters lead into
 the same network, e.g. WLAN and WireGuard), the others from the unbound
@@ -649,9 +655,45 @@ into the peer's network (non-VPN first); `""` (Windows chooses) only when at
 most one adapter leads there. The first working way is stored in
 `peer["route"]`; the order is rebuilt on every connection.
 
-`/api/peers/scan` returns `peers` (with `adapter`, `local_address`), `adapters` (per adapter
+`/api/peers/scan` returns `peers` (with `adapter`, `via`, `local_address`,
+`answered_on`, `version`, `variant`, `known`, `known_as`), `adapters` (per adapter
 `name`, `address`, `prefix`, `broadcast`, `mask_known`, `status` `sent`,
-`point_to_point` or `failed`) and `adapters_text`.
+`point_to_point` or `failed`) and `adapters_text`. `via` is `broadcast` when
+an adapter socket got the answer (then `local_address` is that adapter's own
+address), else the way of the asked address. `known` marks PCs that are in
+the list already (by device ID or address, `known_as` is their name); the
+Peers page shows "Already added" for them instead of Add, and
+`/api/peers/add` refuses a device ID that is in the list already (409).
+Every scan notes its answers for six hours (`peer_discovery.SCAN_ANSWERS`):
+a ping or connection to such a PC that gets no answer says "answered the
+network search, but does not accept the connection on TCP port 45781:
+Windows Firewall on that PC most likely blocks it" instead of "the PC is
+off" (ping `message`, `search_answered`; Peers page connection column,
+status `peers[].reach.blocked`).
+
+Two own adapters into the same network (BOOK-Viktor 28.11.: WLAN
+192.168.8.127/24 and WireGuard 192.168.8.201/24): the connector, the ping,
+the update channel and the clipboard data channel bind the TCP socket to
+each own address of that network in turn (`peer_route.bind_order`, see
+above; one implementation for both tasks). Before, Windows picked the route
+(often WireGuard), the other PC answered into the LAN and every connect
+timed out although the UDP search worked. Log lines name the adapter
+(`connect to 192.168.8.18:45781 (LAN) over WLAN (192.168.8.127) failed ...`;
+`from <address>` when the adapter name is unknown). The firewall is named
+only when no adapter got any answer (all timeouts); with a search answer the
+text then says the UDP search gets through but TCP does not.
+
+Windows Firewall of this PC (`firewall_rules`, since `0.7.8-dev.1`): five
+seconds after start the runtime reads the inbound rules (no admin rights)
+and logs whether TCP and UDP 45781 are open in the Domain, Private and Public
+profile and whether a block rule for FlowShift's Python wins.
+`GET /api/firewall` (also `firewall` in `GET /api/peers`) gives the state,
+`POST /api/firewall/check` checks again, `POST /api/firewall/repair` adds
+`FlowShift (TCP)` and `FlowShift (UDP)` for all profiles (the same rules as
+the installer) and switches off (does not delete) block rules for
+FlowShift's Python; the runtime runs that through the Windows administrator
+prompt when it is not elevated (`repair.status` `done`, `cancelled`,
+`failed`).
 
 A peer typed in by address has the identity `endpoint:<host>:<port>` until
 it answers a ping or a link hello; then its `device_id`, `screen` and name

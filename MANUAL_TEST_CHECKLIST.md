@@ -600,6 +600,46 @@ and/or Tailscale, both with the same FlowShift version.
 - Firewall: `Get-NetFirewallRule -DisplayName 'FlowShift*'` lists
   `FlowShift (TCP)` and `FlowShift (UDP)` with profile Any.
 
+### Search answered, connection blocked; firewall button; version in the list (`0.7.8-dev.1`)
+
+Two PCs; PC 2 is the one that does not accept connections (like
+LAPTOP-K85O4NIN on 28.11.).
+
+- [ ] Both PCs on `0.7.8-dev.1` or later. PC 2, Peers page: with the
+      FlowShift rules in place no red firewall box, below the messages the
+      line "Windows Firewall lets other PCs reach FlowShift ...".
+- [ ] PC 2, Windows Defender Firewall > Inbound Rules: disable `FlowShift
+      (TCP)`, restart FlowShift (tray Restart). Peers page: red box "Windows
+      Firewall on this PC blocks other PCs: TCP port 45781 is not open in the
+      Domain, Private, Public profile ..." with the button `Set up firewall`.
+- [ ] PC 1, `Scan Network`: PC 2 is listed with its version and "(installed)"
+      or "(USB package)"; a PC that is in the list already shows "Already added
+      as ..." instead of Add. A PC with an older FlowShift shows
+      "unknown (older version)".
+- [ ] PC 1, Ping PC 2: the red text says PC 2 "answered the network search
+      ..., but does not accept the connection on TCP port 45781: Windows
+      Firewall on PC 2 most likely blocks it ... click 'Set up firewall'"; the
+      Connection column says the same, not "the PC is off".
+- [ ] PC 2, click `Set up firewall`, confirm the Windows prompt: the box turns
+      into "Firewall rules for FlowShift added ...", the red box is gone;
+      Inbound Rules show `FlowShift (TCP)` and `FlowShift (UDP)` enabled with
+      profile Any. Ping from PC 1 works within a few seconds, the connector
+      connects.
+- [ ] Cancel the Windows prompt once: "The administrator prompt was
+      cancelled; nothing changed."
+- [ ] Block rule: in Inbound Rules create a Block rule for FlowShift's
+      `pythonw.exe` (or answer "Cancel" in the Windows prompt for Python);
+      Peers page names "a blocking rule stops it (...)"; `Set up firewall`
+      switches that rule off (it stays in the list, disabled).
+- [ ] Two ways into the same network on PC 1 (WLAN and WireGuard with the
+      same /24, like BOOK-Viktor 192.168.8.127 and 192.168.8.201): Scan, then
+      the Event Log line `peer scan found 1: ... (answer came in on
+      192.168.8.127)`; the connector logs `connected via 192.168.8.18:45781
+      (LAN) from 192.168.8.127` (before: every connect timed out). Ping works.
+- [ ] Install over an older version from a USB package: on PC 1 the scan
+      names PC 2 "(USB package)"; uninstall removes the `FlowShift*` rules
+      again (also the ones the button added).
+
 ### Tray menu, auto-start, button names and Event Log filter (`0.7.2-dev.4`)
 One installed Windows PC (Setup.exe or `install_flowshift.bat` over the old
 installation).

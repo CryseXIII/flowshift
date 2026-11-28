@@ -266,11 +266,11 @@ def reason_text(code):
 def _address_label(row):
     text = f"{row['host']}:{row['port']} ({via_label(row.get('via'))})"
     if row.get("bind"):
-        text += f" over {row.get('way') or row['bind']}"
+        text += f" over {row['way']}" if row.get("way") else f" from {row['bind']}"
     return text
 
 
-def _streak_key(row):
+def _row_key(row):
     return (row["host"].lower(), row["port"], row.get("bind") or "")
 
 
@@ -305,7 +305,7 @@ class ReachTracker:
         lines = []
         with self._lock:
             entry = self._entry(token)
-            key = _streak_key(row)
+            key = _row_key(row)
             streak = entry["streaks"].get(key)
             if streak is None or streak["code"] != code:
                 if streak is not None and streak["unlogged"]:
@@ -347,7 +347,7 @@ class ReachTracker:
             entry["failed_rounds"] += 1
             parts = []
             for row in tried:
-                streak = entry["streaks"].get(_streak_key(row))
+                streak = entry["streaks"].get(_row_key(row))
                 code = streak["code"] if streak else REASON_ERROR
                 parts.append({"host": row["host"], "port": row["port"], "via": row.get("via"),
                               "bind": row.get("bind") or "", "way": row.get("way") or "",
@@ -367,6 +367,8 @@ class ReachTracker:
                                 "via": row.get("via") or classify_via(row["host"]), "at": now,
                                 "local_address": row.get("bind") or "",
                                 "adapter": row.get("way") or ""}
+            if row.get("bind"):
+                entry["last_ok"]["bind"] = row["bind"]
             entry["failure"] = None
             entry["failing_since"] = None
             entry["streaks"] = {}
@@ -419,9 +421,12 @@ def failure_sentence(tried):
         return "no address known for this PC."
     by_reason = {}
     for row in tried:
-        label = f"{row['host']} ({via_label(row.get('via'))})"
-        if row.get("bind"):
-            label += f" over {row.get('way') or row['bind']}"
+        label = via_label(row.get("via"))
+        if row.get("bind") and not row.get("way"):
+            label += f", from {row['bind']}"
+        label = f"{row['host']} ({label})"
+        if row.get("way"):
+            label += f" over {row['way']}"
         by_reason.setdefault(row.get("reason") or REASON_ERROR, []).append(label)
     parts = []
     for code, hosts in by_reason.items():

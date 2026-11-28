@@ -3,8 +3,8 @@
 ## Release state
 
 - Current version: `0.7.8-dev.2` (`v0.7.7` is tagged, so main goes on
-  towards `v0.7.8`; `0.7.8-dev.1` is taken by the open task
-  `flowshift-usb-firewall-und-peer-version`). Task `flowshift-verbindung-gleicher-netzweg`
+  towards `v0.7.8`; `0.7.8-dev.1` is task
+  `flowshift-usb-firewall-und-peer-version`, merged in below). Task `flowshift-verbindung-gleicher-netzweg`
   (Viktor 28.11. 18:03, log of BOOK-Viktor `0.7.7-dev.1`: home WLAN
   192.168.8.127/24 and WireGuard 192.168.8.201/24 at the same time; the scan
   found LAPTOP-K85O4NIN 192.168.8.18 "via vpn", then 509 connects timed out
@@ -18,7 +18,7 @@
     there), `remembered_way`/`remember_way` (`peer["route"]`: local_address,
     adapter, host, port, at; the entry stays the same device ID),
     `ScanAnswers` (in memory, 6 h), `failure_text` (per address and adapter;
-    the firewall sentence only when no adapter and no search got an answer),
+    the firewall sentence only when no adapter got an answer),
     `same_network_hints`, `route_source` (UDP connect, nothing sent).
   - Search (`lan_scan.scan`): unicast targets inside an adapter's network are
     asked from that adapter's socket (from each, with two adapters into the
@@ -42,13 +42,20 @@
     `network_hints`, section "Network" in the report and an info box on the
     Diagnostics page. `peer_reach` timeout text no longer names a firewall;
     streaks are kept per (address, own address).
-  - Overlap: point 4 of task `flowshift-usb-firewall-und-peer-version` (same
-    way for search and connection) is covered here completely; that task
-    builds its own `peer_reach.source_addresses`/`with_sources` and
-    `peer_discovery.SCAN_ANSWERS` in its branch. Whichever
-    merges second keeps one of the two (this one is the fuller: remembered
-    way, per-adapter reasons, ping/update/channel, Diagnostics) and drops
-    the other instead of running both.
+  - Overlap with task `flowshift-usb-firewall-und-peer-version` (merged from
+    main): its point 4 runs on `peer_route.bind_order` only. Its
+    `peer_reach.source_addresses`/`with_sources` are removed (their tests in
+    `test_firewall_rules.SourceAddressTests` now check `bind_order`; one
+    adapter binds to it, then `""`). Kept from it: `_open_peer_socket`,
+    `_source_hints` (in-memory last working own address, also for typed-in
+    peers without `peer["route"]`), `peer_discovery.SCAN_ANSWERS` (blocked
+    text); `tray._peer_scan_answer` takes the newer of both search stores.
+    Labels: `over <adapter> (<address>)`, `from <address>` without adapter
+    name. Scan `via` is `broadcast` when an adapter socket got the answer.
+    Firewall text after a search answer: when no adapter got a TCP answer
+    `peer_route.failure_text` now says the UDP search gets through but TCP
+    does not, Windows Firewall most likely blocks it (was "no firewall");
+    with a refused/closed answer still no firewall.
   - Tests: new `test_peer_route.py` (adapter choice, remembered way, search
     answers, texts, Diagnostics, and `tray.connect_one`/`ping_peer`/update
     channel against socket stand-ins: Viktor's case WLAN+WireGuard, failing
@@ -57,8 +64,42 @@
     `PeersPanel.test.jsx` (adapter in the connection column) written, not
     run here. Manual: `MANUAL_TEST_CHECKLIST.md` "Same way for search and
     connection".
-- Before: `0.7.7-dev.1` (`v0.7.6` is published, so main goes on
-  towards `v0.7.7`). Task `flowshift-vorschau-stream-wirklich-bauen` (Viktor
+- Before: `0.7.8-dev.1` (`v0.7.7` is tagged, so main goes on
+  towards `v0.7.8`). Task `flowshift-usb-firewall-und-peer-version` (Viktor
+  28.11. 17:51: LAPTOP-K85O4NIN answered the search, every connect and ping
+  from BOOK-Viktor timed out, the Peers page said the PC may be off):
+  - Cause narrowed down in code: the installer (also from a USB package, same
+    `install_flowshift.ps1`) adds `FlowShift (TCP)`/`(UDP)` 45781 with
+    `-Profile Any`, but only logs a WARN when that fails, and the runtime never
+    checked; a block rule for Python (Windows prompt "Cancel") wins over it.
+    Second cause on BOOK-Viktor: WLAN 192.168.8.127/24 and WireGuard
+    192.168.8.201/24 in the same network. The search reply came over the WLAN
+    socket (the log said "via vpn" only because the address was also in the
+    WireGuard list), TCP went out over the route Windows chose; the other PC
+    answers into the LAN and the answer of a connection from .201 is lost.
+  - New `firewall_rules.py`: read the rules (no admin), `evaluate` per
+    protocol and profile, block rules for FlowShift's own Python; startup
+    check 5 s after start (log INFO/WARN), `GET /api/firewall`,
+    `POST /api/firewall/check|repair`; repair runs through the administrator
+    prompt (`Start-Process -Verb RunAs`) when not elevated, adds the installer
+    rules, switches block rules for FlowShift's Python off. Peers page: red box
+    with `Set up firewall`.
+  - Search reply carries `version` and `variant` (`installed`/`usb`/`source`;
+    installer writes `install_source` into `install_state.json`); list column
+    "FlowShift", older PCs "unknown (older version)". Rows get `known`/
+    `known_as` ("Already added as ..."), `/api/peers/add` refuses a known
+    device ID (409). `local_address` = own address the answer came in on.
+  - `peer_discovery.SCAN_ANSWERS` (6 h): a ping/connection without answer to a
+    PC that answered the search says "answered the network search ..., Windows
+    Firewall on that PC most likely blocks it" (`reach.blocked`,
+    `search_answered`).
+  - Two own adapters into the network of the peer: connector and ping bind
+    to each own address in turn (since the merge with `0.7.8-dev.2` through
+    `peer_route.bind_order`, see above).
+  - Open: live check with two PCs (`MANUAL_TEST_CHECKLIST.md` "Search
+    answered, connection blocked ..."), WebGUI tests and build on a machine
+    with the toolchain.
+- Previous task `flowshift-vorschau-stream-wirklich-bauen` (`0.7.7-dev.1`, Viktor
   27.11. 11:36 "den Videostream hinbekommen", finding 28.11.: only stage 1
   existed, the switch did nothing): the remote preview now shows a picture.
   - Target (controlled PC): `_answer_preview_request` checks pairing

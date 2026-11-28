@@ -14,13 +14,21 @@ the source port and also to that port. The installer allows UDP 45781
 inbound for all profiles, and the discovery listener of this PC hands such
 replies to :data:`INBOX` while a scan runs.
 
+Since ``0.7.8-dev.1`` the reply also names the FlowShift ``version`` and
+``variant`` (``installed``, ``usb`` or ``source``) of the answering PC, so the
+list shows what runs there without a connection; older PCs send neither
+(``""``, shown as unknown).
+
 Each found PC carries the own address and adapter its answer came in on
 (``local_address``, ``answered_on``): the connection, ping, update and
-preview later dial it from that same adapter (``peer_route``, Viktor 28.11.).
+preview later dial it from that same adapter (``peer_route``, Viktor 28.11.),
+which matters when two adapters lead into the same network (WLAN and
+WireGuard with the same /24 on BOOK-Viktor).
 """
 
 import ipaddress
 import json
+import re
 import socket
 import threading
 import time
@@ -96,6 +104,21 @@ def parse_netipaddress(text):
     if not isinstance(data, list):
         return []
     return adapter_networks([d for d in data if isinstance(d, dict)])
+
+
+VARIANTS = ("installed", "usb", "source")
+_VERSION = re.compile(r"^[0-9A-Za-z.+-]{1,40}$")
+
+
+def clean_version(value):
+    """The announced FlowShift version, or ``""`` (older PC, odd value)."""
+    text = str(value or "").strip() if isinstance(value, str) else ""
+    return text if _VERSION.match(text) else ""
+
+
+def clean_variant(value):
+    text = str(value or "").strip().lower() if isinstance(value, str) else ""
+    return text if text in VARIANTS else ""
 
 
 def build_request(reply_port):
@@ -187,13 +210,14 @@ def scan(port, adapters, timeout=DEFAULT_TIMEOUT, local_device_id="",
     extra unbound socket.
 
     Returns ``(found, searched)``: ``found`` are ``{name, host, port,
-    device_id, adapter, via, local_address, answered_on}`` (each PC once, own
-    device skipped, ``via`` ``broadcast`` or the way of the asked address,
-    ``local_address`` the own address the first answer came in on,
-    ``answered_on`` every own ``{"address", "adapter"}`` that got an answer
-    from it). For answers on the unbound socket ``route_source(host)`` names
-    the own address Windows would use (``""`` when unknown). ``searched``
-    lists every adapter with its broadcast address and ``status``.
+    device_id, adapter, via, local_address, answered_on, version, variant}``
+    (each PC once, own device skipped, ``via`` ``broadcast`` or the way of
+    the asked address, ``local_address`` the own address the first answer
+    came in on, ``answered_on`` every own ``{"address", "adapter"}`` that got
+    an answer from it, ``version``/``variant`` ``""`` for older PCs). For
+    answers on the unbound socket ``route_source(host)`` names the own
+    address Windows would use (``""`` when unknown). ``searched`` lists every
+    adapter with its broadcast address and ``status``.
     """
     inbox = INBOX if inbox is None else inbox
     msg = build_request(port)
@@ -300,11 +324,18 @@ def scan(port, adapters, timeout=DEFAULT_TIMEOUT, local_device_id="",
         key = remote_id or addr[0]
         label = row.get("label", "") if isinstance(row, dict) else ""
         local = own_address(row, addr[0]) if isinstance(row, dict) else ""
+        # An adapter socket (bound to an own address) got the answer: that is
+        # the LAN way, whatever list the asked address came from.
+        on_adapter = isinstance(row, dict) and (row.get("address") or "0.0.0.0") != "0.0.0.0"
         entry = by_key.get(key)
         if entry is not None:
             if local and local not in [a["address"] for a in entry["answered_on"]]:
                 entry["answered_on"].append({"address": local, "adapter": label})
-            if local and not entry["local_address"] and entry["host"] == addr[0]:
+            if on_adapter and not entry["local_address"] and entry["host"] == addr[0]:
+                # The same PC also answered on an adapter socket: that is the
+                # way the connection should take.
+                entry.update(local_address=local, adapter=label, via="broadcast")
+            elif local and not entry["local_address"] and entry["host"] == addr[0]:
                 entry.update(local_address=local, adapter=label)
             return
         reply_port = reply.get("port", port)
@@ -314,9 +345,11 @@ def scan(port, adapters, timeout=DEFAULT_TIMEOUT, local_device_id="",
             "port": reply_port if isinstance(reply_port, int) else port,
             "device_id": remote_id,
             "adapter": label,
-            "via": via_by_host.get(addr[0], "broadcast"),
+            "via": "broadcast" if on_adapter else via_by_host.get(addr[0], "broadcast"),
             "local_address": local,
             "answered_on": [{"address": local, "adapter": label}] if local else [],
+            "version": clean_version(reply.get("version")),
+            "variant": clean_variant(reply.get("variant")),
         }
         by_key[key] = entry
         found.append(entry)

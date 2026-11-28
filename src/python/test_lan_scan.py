@@ -147,7 +147,8 @@ class ScanTest(unittest.TestCase):
                                   "device_id": "pc2", "adapter": "WLAN (192.168.0.23/23)",
                                   "via": "broadcast", "local_address": "192.168.0.23",
                                   "answered_on": [{"address": "192.168.0.23",
-                                                   "adapter": "WLAN (192.168.0.23/23)"}]}])
+                                                   "adapter": "WLAN (192.168.0.23/23)"}],
+                                  "version": "", "variant": ""}])
 
     def test_unicast_targets_are_asked_directly_and_keep_their_way(self):
         # Tailscale PC: no broadcast reaches it, the direct request does.
@@ -224,6 +225,28 @@ class ScanTest(unittest.TestCase):
                          [("pc2", "WLAN (192.168.0.23/23)"), ("pc3", "WLAN (192.168.0.23/23)")])
         # Inbox closed after the scan: later replies go nowhere.
         self.assertFalse(self.inbox.deliver(reply("pc4"), ("192.168.1.42", 45781)))
+
+    def test_reply_names_version_and_variant_and_odd_values_are_dropped(self):
+        new = dict(reply("pc2"), version="0.7.8-dev.1", variant="usb")
+        odd = dict(reply("pc3", "PC3"), version="<script>", variant="portable")
+        self.net.answers[("192.168.0.23", "192.168.1.255")] = [
+            (new, ("192.168.1.40", 45781)), (odd, ("192.168.1.41", 45781))]
+        found, _ = self.scan()
+        self.assertEqual([(f["device_id"], f["version"], f["variant"]) for f in found],
+                         [("pc2", "0.7.8-dev.1", "usb"), ("pc3", "", "")])
+
+    def test_answer_on_an_adapter_socket_gives_the_local_address_over_the_direct_one(self):
+        # BOOK-Viktor 28.11.: the laptop is in the WLAN /24 and in the WireGuard
+        # list. The direct (unicast) answer comes first, the broadcast answer
+        # on the WLAN socket names the way the connection should take.
+        self.net.answers[("0.0.0.0", "192.168.1.40")] = [(reply("pc2"), ("192.168.1.40", 45781))]
+        self.net.answers[("192.168.0.23", "192.168.1.255")] = [(reply("pc2"), ("192.168.1.40", 45781))]
+        found, _ = lan_scan.scan(45781, self.adapters, 3.0, "laptop",
+                                 socket_factory=self.net.factory, inbox=self.inbox,
+                                 clock=self.clock, sleep=self.clock.sleep,
+                                 unicast=[{"host": "192.168.1.40", "via": "vpn"}])
+        self.assertEqual(len(found), 1)
+        self.assertEqual((found[0]["local_address"], found[0]["via"]), ("192.168.0.23", "broadcast"))
 
     def test_waits_the_full_timeout(self):
         self.scan(timeout=3.0)

@@ -275,9 +275,7 @@ def _tried_label(row):
 
 
 def firewall_suspected(tried, scan_answer=None):
-    """True only when no adapter got any answer from the PC (and the search got none either)."""
-    if scan_answer:
-        return False
+    """True only when no adapter got any answer from the PC."""
     rows = [r for r in tried or () if isinstance(r, dict)]
     if not rows:
         return False
@@ -291,14 +289,22 @@ def failure_text(tried, adapters=(), scan_answer=None, port=45781):
     (``bind`` the own address, ``""`` when Windows chose; ``way`` its adapter
     label). ``scan_answer`` is the ``ScanAnswers.lookup`` row of that PC, if
     the search found it. The firewall is named only when no adapter got any
-    answer from the PC and the search got none either.
+    answer from the PC; a search answer then means the UDP search gets
+    through but TCP does not (inbound TCP rule missing, e.g. USB variant).
     """
     rows = [r for r in tried or () if isinstance(r, dict)]
     if not rows:
         return "no address known for this PC."
     parts = [f"{_tried_label(r)}: {peer_reach.reason_text(r.get('reason'))}" for r in rows]
     text = "; ".join(parts) + "."
-    if scan_answer and scan_answer.get("local_address"):
+    no_answer = all((r.get("reason") or "error") in NO_ANSWER_REASONS for r in rows)
+    if scan_answer and no_answer:
+        over = (f" over {adapter_label(scan_answer['local_address'], adapters)}"
+                if scan_answer.get("local_address") else "")
+        text += (f" The search got an answer from this PC{over}, so it runs, but no adapter got an "
+                 f"answer on TCP port {port}: Windows Firewall on that PC most likely blocks the "
+                 "connection (on that PC: FlowShift > Peers > 'Set up firewall').")
+    elif scan_answer and scan_answer.get("local_address"):
         text += (f" The search got an answer from this PC over "
                  f"{adapter_label(scan_answer['local_address'], adapters)}, so it runs and no "
                  "firewall blocks FlowShift; the ways listed do not work from here.")

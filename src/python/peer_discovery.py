@@ -390,8 +390,20 @@ def scan_log_lines(found, summary, searched, port=DEFAULT_PORT):
     lines = [("INFO", f"peer scan on port {port}: " + ("; ".join(adapters) or "no adapter")),
              ("INFO", f"peer scan: {ts}; {vpn_text}")]
     if found:
-        parts = [f"{row.get('name') or '?'} {row.get('host')}:{row.get('port')} via "
-                 f"{row.get('via') or 'broadcast'}" for row in found if isinstance(row, dict)]
+        parts = []
+        for row in found:
+            if not isinstance(row, dict):
+                continue
+            text = (f"{row.get('name') or '?'} {row.get('host')}:{row.get('port')} via "
+                    f"{row.get('via') or 'broadcast'}")
+            if row.get("local_address"):
+                text += f" (answer came in on {row['local_address']})"
+            text += f", {row.get('version') or 'version unknown'}"
+            if row.get("variant"):
+                text += f" {row['variant']}"
+            if row.get("known"):
+                text += f", already added as {row.get('known_as') or '?'}"
+            parts.append(text)
         lines.append(("INFO", f"peer scan found {len(parts)}: " + ", ".join(parts)))
     else:
         lines.append(("INFO", "peer scan found no FlowShift PC"))
@@ -400,11 +412,134 @@ def scan_log_lines(found, summary, searched, port=DEFAULT_PORT):
 
 _UNREACHABLE = {errno.ENETUNREACH, errno.EHOSTUNREACH, 10051, 10065}
 
+VARIANT_LABELS = {"installed": "installed", "usb": "installed from a USB package",
+                  "source": "started from a source folder"}
 
-def ping_failure_hint(exc, host=None, port=DEFAULT_PORT):
-    """Likely cause of a failed ping, in plain English."""
+
+def version_text(row):
+    """``FlowShift 0.7.8 (installed)`` or ``unknown FlowShift version`` for an older PC."""
+    row = row if isinstance(row, dict) else {}
+    version = str(row.get("version") or "")
+    variant = VARIANT_LABELS.get(row.get("variant") or "", "")
+    if not version:
+        return "unknown FlowShift version (older than 0.7.8, it does not say)"
+    return f"FlowShift {version}" + (f" ({variant})" if variant else "")
+
+
+def blocked_text(name, host, port, answered, clock=time.time):
+    """The search found the PC, the connection does not get through (Viktor 28.11.)."""
+    port = port or DEFAULT_PORT
+    where = f"{name} ({host})" if name and name != host else str(host)
+    at = answered.get("at") if isinstance(answered, dict) else None
+    when = f" at {time.strftime('%H:%M', time.localtime(at))}" if at else ""
+    text = (f"{where} answered the network search{when}, so it is on and FlowShift runs there "
+            f"({version_text(answered)}), but it does not accept the connection on TCP port "
+            f"{port}: Windows Firewall on {name or host} most likely blocks it. On that PC open "
+            "FlowShift > Peers and click 'Set up firewall'")
+    if not (answered or {}).get("version"):
+        text += (" (older versions do not have the button: install the current FlowShift there, "
+                 "for example from a USB package, the installer opens the port)")
+    return text + "."
+
+
+_NO_ANSWER = {"timeout"}
+
+
+def reach_blocked_text(tried, name, host, port, answered):
+    """``blocked_text`` when every failed try of a round got no answer, else None."""
+    if not answered or not tried:
+        return None
+    if not all(isinstance(t, dict) and t.get("reason") in _NO_ANSWER for t in tried):
+        return None
+    return blocked_text(name, host, port, answered)
+
+
+class ScanAnswers:
+    """PCs that answered a network search lately (by device ID and address).
+
+    The scan of the Peers page notes them; a ping or connection that gets no
+    answer afterwards says "answered the search, connection blocked" instead
+    of "the PC is off". ``local_address`` (the own address the answer came in
+    on) is the hint for the connector which way to take.
+    """
+
+    def __init__(self, clock=time.time, max_age=6 * 3600.0):
+        self._clock = clock
+        self._max_age = float(max_age)
+        self._lock = threading.Lock()
+        self._by_id = {}
+        self._by_host = {}
+
+    def note(self, found):
+        now = self._clock()
+        with self._lock:
+            for row in found or ():
+                if not isinstance(row, dict) or _ipv4(row.get("host")) is None:
+                    continue
+                item = {"host": str(row["host"]), "port": row.get("port") or DEFAULT_PORT,
+                        "name": str(row.get("name") or ""), "device_id": str(row.get("device_id") or ""),
+                        "local_address": str(row.get("local_address") or ""),
+                        "version": str(row.get("version") or ""), "variant": str(row.get("variant") or ""),
+                        "at": now}
+                if item["device_id"]:
+                    self._by_id[item["device_id"].lower()] = item
+                self._by_host[item["host"]] = item
+
+    def lookup(self, host=None, device_id=None):
+        """The newest answer of this device or address, or None (copies)."""
+        limit = self._clock() - self._max_age
+        with self._lock:
+            hits = []
+            if device_id:
+                hits.append(self._by_id.get(str(device_id).strip().lower()))
+            if host:
+                hits.append(self._by_host.get(str(host).strip()))
+            hits = [h for h in hits if h and h["at"] >= limit]
+            if not hits:
+                return None
+            return dict(max(hits, key=lambda h: h["at"]))
+
+    def hints(self):
+        """``{host: local_address}`` of the answers that came in on a known adapter."""
+        limit = self._clock() - self._max_age
+        with self._lock:
+            return {h: v["local_address"] for h, v in self._by_host.items()
+                    if v["local_address"] and v["at"] >= limit}
+
+
+SCAN_ANSWERS = ScanAnswers()
+
+
+def mark_known(found, peers):
+    """Set ``known`` and ``known_as`` on scan rows that are in ``peers`` already."""
+    for row in found or ():
+        if not isinstance(row, dict):
+            continue
+        device_id = str(row.get("device_id") or "").strip().lower()
+        host = str(row.get("host") or "").strip().lower()
+        row["known"] = False
+        for peer in peers or ():
+            if not isinstance(peer, dict):
+                continue
+            same_id = device_id and str(peer.get("device_id") or "").strip().lower() == device_id
+            same_host = host and str(peer.get("host") or "").strip().lower() == host
+            if same_id or same_host:
+                row["known"] = True
+                row["known_as"] = str(peer.get("name") or peer.get("host") or "")
+                break
+    return found
+
+
+def ping_failure_hint(exc, host=None, port=DEFAULT_PORT, answered=None, name=None):
+    """Likely cause of a failed ping, in plain English.
+
+    ``answered``: the PC answered the network search lately
+    (``ScanAnswers.lookup``); a ping without answer then means blocked, not off.
+    """
     where = host or "the other PC"
     port = port or DEFAULT_PORT
+    if answered and (isinstance(exc, TimeoutError) or exc.__class__.__name__ == "timeout"):
+        return blocked_text(name or answered.get("name"), where, port, answered)
     on_tailscale = _ipv4(host) in _CGNAT if _ipv4(host) is not None else False
     firewall = (f"Most likely Windows Firewall on {where} blocks FlowShift: Windows treats a "
                 "WireGuard or Tailscale connection as a 'Public' network. On that PC allow "

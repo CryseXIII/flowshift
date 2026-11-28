@@ -203,7 +203,8 @@ class UnicastScanTests(unittest.TestCase):
                                   "via": "tailscale",
                                   # Own address the answer came in on (route lookup, 28.11.).
                                   "local_address": "127.0.0.1",
-                                  "answered_on": [{"address": "127.0.0.1", "adapter": "direct"}]}])
+                                  "answered_on": [{"address": "127.0.0.1", "adapter": "direct"}],
+                                  "version": "", "variant": ""}])
         # Asked once, with the request of the broadcast scan.
         self.assertEqual(self.received, [{"type": "discover", "reply_port": self.port}])
 

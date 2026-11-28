@@ -107,12 +107,14 @@ class FailureTextTests(unittest.TestCase):
 
     def test_firewall_only_when_no_adapter_got_an_answer(self):
         self.assertIn("Windows Firewall", route.failure_text(self.tried, [WLAN, WIREGUARD]))
+        # Search (UDP) answered, no adapter got a TCP answer: TCP rule missing.
         answer = {"local_address": "192.168.8.127"}
         text = route.failure_text(self.tried, [WLAN, WIREGUARD], answer)
-        self.assertNotIn("Windows Firewall on that PC blocks", text)
         self.assertIn("The search got an answer from this PC over WLAN (192.168.8.127)", text)
+        self.assertIn("no adapter got an answer on TCP port 45781", text)
         refused = [dict(self.tried[0], reason="refused"), self.tried[1]]
         self.assertNotIn("Windows Firewall", route.failure_text(refused, [WLAN, WIREGUARD]))
+        self.assertNotIn("Windows Firewall", route.failure_text(refused, [WLAN, WIREGUARD], answer))
 
     def test_no_address(self):
         self.assertEqual(route.failure_text([]), "no address known for this PC.")
@@ -272,7 +274,7 @@ class TrayWayTests(unittest.TestCase):
         self.assertEqual(route.remembered_way(self.peer())["local_address"], "192.168.8.201")
         self.assertEqual(len(self.tray.istate.config["peers"]), 1)
 
-    def test_round_failure_names_each_adapter_and_no_firewall_after_a_search_answer(self):
+    def test_round_failure_names_each_adapter_and_the_tcp_firewall_after_a_search_answer(self):
         _WaySocket.working = set()
         self.tray.note_scan_answers([{"host": LAPTOP, "device_id": "lap",
                                       "local_address": "192.168.8.127"}])
@@ -288,7 +290,7 @@ class TrayWayTests(unittest.TestCase):
         text = self.tray.peer_reach_snapshot("device:lap")["failure"]["text"]
         self.assertIn("over WLAN (192.168.8.127): no answer (timeout)", text)
         self.assertIn("over WireGuard Tunnel (192.168.8.201): no answer (timeout)", text)
-        self.assertNotIn("Windows Firewall on that PC blocks", text)
+        self.assertIn("no adapter got an answer on TCP port 45781", text)
 
     def test_ping_uses_the_same_way_and_names_the_adapters_on_failure(self):
         _WaySocket.working = set()
@@ -299,7 +301,7 @@ class TrayWayTests(unittest.TestCase):
         self.assertEqual([b for h, b in _WaySocket.attempts if h == LAPTOP],
                          ["192.168.8.127", "192.168.8.201"])
         self.assertIn("over WireGuard Tunnel (192.168.8.201)", ctx.exception.ping_hint)
-        self.assertNotIn("Windows Firewall on that PC blocks", ctx.exception.ping_hint)
+        self.assertIn("no adapter got an answer on TCP port 45781", ctx.exception.ping_hint)
 
     def test_update_channel_dials_over_the_same_way(self):
         self.tray.note_scan_answers([{"host": LAPTOP, "device_id": "lap",

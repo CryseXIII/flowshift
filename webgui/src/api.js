@@ -223,6 +223,16 @@ export function scanNetwork(timeout) {
   return post('/api/peers/scan', { timeout: timeout || 3.0 });
 }
 
+// Peers page: is port 45781 open in Windows Firewall on this PC; "Set up
+// firewall" adds the rules (Windows asks for administrator rights).
+export function checkFirewall() {
+  return post('/api/firewall/check', {});
+}
+
+export function repairFirewall() {
+  return post('/api/firewall/repair', {});
+}
+
 // Settings > Remote Preview: capture and show one picture of this PC's screen.
 export function remotePreviewSelfTest(frames) {
   return post('/api/remote-preview/self-test', { frames: frames || 3 });
