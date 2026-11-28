@@ -957,6 +957,32 @@ install and restart automatically"; both in each other's device list.
 - [ ] WebGUI `npm test` (`Dashboard.test.jsx`) and `npm run build`; PowerShell
       parsing of `install_flowshift.ps1` and `update_flowshift.ps1`.
 
+## Update state of the other PC; stable update of an old USB install (`0.7.8-dev.4`)
+
+BOOK-Viktor and LAPTOP-K85O4NIN, both in each other's device list.
+
+- [ ] Laptop still on `0.7.1-dev.6`: BOOK-Viktor, Settings > Software Update,
+      box "Update state of the other PCs" shows "LAPTOP-K85O4NIN: FlowShift
+      0.7.1-dev.6" and "does not report its update state over the connection
+      yet".
+- [ ] Laptop, Settings > Software Update, channel Stable: click Check. If a
+      yellow box "Updates cannot install: no administrator rights" or "Not
+      installed: FlowShift runs from an unpacked folder" appears (only from
+      `0.7.8-dev.4` on), follow its one step. On `0.7.1-dev.6` note the exact
+      text of the failed step and of "Last install" (the cause).
+- [ ] Laptop on `0.7.8-dev.4` or newer (USB package or "Updates from connected
+      devices" with the development tick): BOOK-Viktor's box shows version,
+      "installed from a USB package", channel Stable, automatic updates, last
+      check and, after a failed check or install, the reason in plain words
+      within a few seconds; after a successful check "Up to date."
+- [ ] Unplug the network on the laptop and click Check there: BOOK-Viktor's
+      box shows "The last check failed: No internet connection ..." (or the
+      DNS/connection text) without reloading the page by hand (10 s).
+- [ ] WebGUI `npx vitest run src/components/SoftwareUpdateSection.test.jsx`
+      (new cases: unpacked folder, no administrator rights, update state of
+      the other PCs) and `npm run build`; PowerShell parsing of
+      `install_flowshift.ps1`, `packaging/test_release_packaging.ps1`.
+
 ## Development update channel (Forgejo)
 
 - [ ] One-time switch (dev.22 checkout install and 0.3.0): download `main` as

@@ -289,6 +289,27 @@ channel, the source, the last check and the last successful check.
   minute; the page says so and reconnects by itself.
   A PC that once ran a development build (`0.7.0-dev.N`) also installs the next
   stable release through this channel; prereleases are never installed.
+  Every state from `0.7.1-dev.6` on (also installed from a USB package) can
+  read, download and hand over the current release layout
+  (`src/python/test_update_old_clients.py` runs the updater code of those
+  states from the Git history against a release built by today's tooling;
+  the release build runs it, so a release old PCs cannot take is not
+  published). Checked live on 28.11. against `v0.7.7`: `0.7.1-dev.6` finds,
+  downloads and hands over `0.7.7` without error.
+  Without administrator rights (FlowShift started without its autostart task,
+  or a Windows account that is not an administrator) every install ends with
+  "no administrator rights"; since `0.7.8-dev.4` the page says so before the
+  first try. A FlowShift started straight from an unpacked USB folder (not
+  from Program Files\FlowShift) is named as such, with the one step that
+  fixes it (double-click `install_flowshift.bat` in that folder).
+- **Update state of the other PCs** (from `0.7.8-dev.4`): each paired PC
+  reports over the connection how its own updates stand: version, channel,
+  how it was installed (installed, USB package), automatic updates, last
+  check, newest version found and the last problem in plain words (for
+  example "The last install failed: FlowShift runs there without
+  administrator rights ..."). Software Update shows it in the box "Update
+  state of the other PCs", so nobody has to walk to the other PC. Older PCs
+  do not report it; their row says which version they run.
 - Channel **Development** follows branch `main` of `private-platform/flowshift`
   in the own Forgejo (`http://forgejo.thegoodhunter.vps`, own network or VPN
   only). There is no package build: FlowShift reads the newest `main` commit

@@ -316,7 +316,26 @@ herunterladen und installieren), dazu zwei Kanäle:
   nach etwa einer Minute neu und die Seite verbindet sich von selbst wieder.
   Ein Rechner, der einmal eine Entwicklungsversion hatte (`0.7.0-dev.N`),
   kommt über Stable ebenfalls auf die nächste stabile Version (`0.7.0`).
-  Vorabversionen (Pre-Releases) installiert Stable nie.
+  Vorabversionen (Pre-Releases) installiert Stable nie. Dass das für alte
+  Stände (ab `0.7.1-dev.6`, auch aus einem USB-Paket installiert) so bleibt,
+  prüft `src/python/test_update_old_clients.py`: Es nimmt den Updater-Code
+  dieser Stände aus der Git-Historie und lässt Prüfen, Herunterladen und
+  Übergabe gegen ein Release laufen, das mit den heutigen Werkzeugen gebaut
+  ist; der Release-Bau führt es aus. Am 28.11. live gegen `v0.7.7`
+  nachgestellt: `0.7.1-dev.6` findet, lädt und übergibt `0.7.7` fehlerfrei.
+  Läuft FlowShift ohne Administratorrechte (nicht über seine Autostart-Aufgabe
+  gestartet oder ein Windows-Konto ohne Adminrechte), endet jede Installation
+  mit „no administrator rights“; ab `0.7.8-dev.4` sagt die Seite das schon vor
+  dem ersten Versuch. Ein FlowShift, das direkt aus einem entpackten
+  USB-Ordner läuft, wird als solches benannt, mit dem einen Schritt, der hilft
+  (`install_flowshift.bat` in diesem Ordner doppelklicken).
+- **Update-Zustand der anderen PCs** (ab `0.7.8-dev.4`, Viktor 28.11.): Jeder
+  gekoppelte PC meldet über die Verbindung, wie es um seine eigenen Updates
+  steht: Version, Kanal, Installationsart (installiert, USB-Paket),
+  automatische Updates, letzte Prüfung, gefundene Version und das letzte
+  Problem in einfachen Worten. Settings → Software Update zeigt das im Kasten
+  **Update state of the other PCs**; niemand muss mehr zum anderen PC laufen.
+  Ältere PCs melden es nicht; ihre Zeile nennt dann nur ihre Version.
 - **Development**: jeder gemergte Stand aus dem eigenen Forgejo
   (`private-platform/flowshift`, Zweig `main`). Es gibt kein eigenes Paket:
   FlowShift liest alle 15 Minuten (und sofort nach einem Kanalwechsel) den

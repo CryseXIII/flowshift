@@ -2,8 +2,60 @@
 
 ## Release state
 
-- Current version: `0.7.8-dev.1` (`v0.7.7` is tagged, so main goes on
-  towards `v0.7.8`). Task `flowshift-usb-firewall-und-peer-version` (Viktor
+- Current version: `0.7.8-dev.4` (`v0.7.7` is tagged, so main goes on
+  towards `v0.7.8`). Task `flowshift-stable-update-alte-usb-fassung` (Viktor
+  28.11. 18:50/18:55: LAPTOP-K85O4NIN, USB install `0.7.1-dev.6`, Stable with
+  automatic download and install, "failed whenever Check is pressed"; exact
+  text on the laptop still unknown):
+  - Reproduced here against the live GitHub `releases/latest` `v0.7.7`
+    (3 own assets + 2 source archives, 28.11.): the updater code of
+    `0.7.1-dev.6` (commit `05a33f3`) finds `0.7.7` (`update_available`),
+    downloads and verifies `FlowShift-Setup-0.7.7.exe` (redirect to the
+    GitHub file host, SHA-256 matches) and hands it to its runner (plan
+    `installer`, `0.7.1-dev.6 -> 0.7.7`). Asset names, manifest, SHA256SUMS,
+    dev-vs-stable comparison, TLS and rate limit (59 left) are fine; the
+    release format and `update_flowshift.ps1`/`FlowShift.iss`/`update_*.py`
+    have not changed since `05a33f3`. A USB install has the same program files
+    (`update_flowshift.ps1` is a required file of the package); commit
+    `unknown` is normal for every installed copy (no `.git`).
+  - Python-side ways it still ends red, in the simulation: without
+    administrator rights (`not_elevated`, repeated after every Check because
+    policy `install` downloads and hands over again; e.g. FlowShift not started
+    through its task, or a Windows account that is not an administrator, where
+    the task's `RunLevel Highest` gives no admin token), or FlowShift started
+    from an unpacked folder (`development_checkout`, Install stays grey).
+    What runs on Windows (Setup.exe `/FLOWUPDATE`, `install_flowshift.ps1`,
+    health check) is not reproducible here; a failed run there shows under
+    "Last install" with its cause and pauses automatic attempts for that
+    version.
+  - New `test_update_old_clients.py` (in `release_build.RELEASE_TEST_MODULES`):
+    takes `src/python` of `0.7.1-dev.6`, `0.7.1`, `0.7.4`, `0.7.7` from Git
+    (`git show`, no checkout) and runs, in an isolated Python per state,
+    check, download and handoff against a release built with
+    `release_build.manifest_bytes`/`checksums_bytes` and
+    `publish_github_release.local_release_payload`/`release_notes`, with the
+    GitHub redirect; a renamed asset makes the old state fail
+    (`missing_asset`, the guard itself is tested). Skips only when a commit
+    is missing (shallow clone).
+  - New `update_diagnosis.py`: `peer_update_diagnosis` (docs/protocol.md) sent
+    to paired PCs after the hello and on every change (`Broadcaster`, from
+    `_update_status_event`, own thread); received only from paired PCs into
+    `RemoteDiagnoses`, shown as `GET /api/status` `peers[].update_diagnosis`
+    and in Software Update, box "Update state of the other PCs"
+    (`PeerUpdateStates.jsx`, polls `/api/status` every 10 s). Older PCs get
+    "FlowShift X ... does not report its update state yet".
+  - `UpdateManager(elevation_check=update_handoff.is_elevated)`: snapshot
+    `elevated` and `runtime_layout` (`installed`/`unpacked_package`/
+    `source_checkout`); Software Update warns "no administrator rights" before
+    the first install and names an unpacked USB folder with the one step
+    (`install_flowshift.bat` there). Installer `RequiredProgramFiles`,
+    `packaging/build_release.ps1`, `test_release_packaging.ps1` list
+    `update_diagnosis.py`.
+  - Open: on the laptop the text of the failed step (or, once it runs
+    `0.7.8-dev.4`+, BOOK-Viktor's box); WebGUI tests
+    (`SoftwareUpdateSection.test.jsx`) and `vite build` on a machine with the
+    toolchain; `MANUAL_TEST_CHECKLIST.md` "Update state of the other PC ...".
+- Previous task `flowshift-usb-firewall-und-peer-version` (`0.7.8-dev.1`, Viktor
   28.11. 17:51: LAPTOP-K85O4NIN answered the search, every connect and ping
   from BOOK-Viktor timed out, the Peers page said the PC may be off):
   - Cause narrowed down in code: the installer (also from a USB package, same
