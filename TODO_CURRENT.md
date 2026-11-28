@@ -10,6 +10,14 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
+- Main is `0.7.8-dev.5` (task `flowshift-update-anderer-pc-von-hier`: every
+  update offer answered, "no answer" for old receivers, address entries
+  confirm the device ID through their own address, "Always accept updates
+  from <PC>" + "Install update on <PC> now", successful self-update no longer
+  `state=error`). Open manual test with two PCs: `MANUAL_TEST_CHECKLIST.md`
+  "Update both PCs from one place"; LAPTOP-K85O4NIN needs `0.7.8-dev.5` once
+  by hand (USB package) first. WebGUI tests `Dashboard.test.jsx`,
+  `PeerUpdatePanel.test.jsx` and `vite build` not run here.
 - Task `flowshift-stable-update-alte-usb-fassung` (`0.7.8-dev.4`): the old
   `0.7.1-dev.6` reads, downloads and hands over the live `v0.7.7` here, so the
   laptop's failure lies on the laptop (most likely no administrator rights,

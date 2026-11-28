@@ -953,6 +953,40 @@ device ID), A has the higher version. Details and the log lines:
       `packaging/test_release_packaging.ps1`, PowerShell parsing of
       `update_flowshift.ps1`.
 
+## Update both PCs from one place; every offer answered (`0.7.8-dev.5`)
+
+BOOK-Viktor (sender) and LAPTOP-K85O4NIN (receiver). The laptop runs
+`0.7.1-dev.6` and must get `0.7.8-dev.5` once by hand (USB package) before
+any of this works on its side.
+
+- [ ] Before the laptop is updated: BOOK-Viktor Dashboard, row of the laptop:
+      about 20 s after the offer "no answer from LAPTOP-K85O4NIN ... most
+      likely ... does not have BOOK-Viktor with its device ID ... or waits for
+      a click there".
+- [ ] After the laptop runs `0.7.8-dev.5` and connects once: its entry for
+      BOOK-Viktor has the device ID (log `peer ... learned device id` or
+      `identified as device:`); the preview from BOOK-Viktor is no longer
+      refused with `pairing_required`.
+- [ ] Laptop on Stable without the tick, BOOK-Viktor on a newer `-dev`:
+      BOOK-Viktor shows "did not take update ...: it takes no development
+      versions"; the laptop's Software Update shows the declined offer and
+      "Always accept updates from BOOK-Viktor".
+- [ ] Laptop: click "Always accept updates from BOOK-Viktor": the package is
+      fetched by itself (nothing installed); BOOK-Viktor shows "transferred to
+      LAPTOP-K85O4NIN; ready to install from here" and the button "Install
+      update on LAPTOP-K85O4NIN now".
+- [ ] BOOK-Viktor: click the button (not while controlling the laptop):
+      the line goes through "Installs in about 15 s", "Is being installed",
+      "Restarts", "Connected again, version Y"; the laptop shows a tray message
+      15 s before.
+- [ ] Laptop "Stop" at BOOK-Viktor: the button on BOOK-Viktor disappears at
+      the next offer; it stays an offer again.
+- [ ] After a successful self-update: Software Update shows "up to date", no
+      "Recovered interrupted update state" in the Event Log, `update manager
+      initialized state=up_to_date`.
+- [ ] WebGUI `npm test` (`Dashboard.test.jsx`, `PeerUpdatePanel.test.jsx`)
+      and `npm run build`.
+
 ## Course and display of an update of a connected PC (`0.7.1-dev.4`)
 
 PC 1 has the newer version, PC 2 the older one and the setting "Download,

@@ -460,9 +460,11 @@ class PeerUpdateApiTests(UpdateApiTests):
         status, body = self.request("POST", "/api/update/peer/settings",
                                     {"policy": "install", "allow_development": True})
         self.assertEqual(status, 200)
-        self.assertEqual(body["settings"], {"policy": "install", "allow_development": True})
+        self.assertEqual(body["settings"], {"policy": "install", "allow_development": True,
+                                            "trusted_devices": []})
         saved = json.loads(self.config_path.read_text(encoding="utf-8"))
-        self.assertEqual(saved["updates"]["from_peers"], {"policy": "install", "allow_development": True})
+        self.assertEqual(saved["updates"]["from_peers"], {"policy": "install", "allow_development": True,
+                                                          "trusted_devices": []})
         self.assertEqual(saved["updates"]["future_update_key"], "kept")
         self.assertEqual(saved["updates"]["channel"], "stable")
         self.assertEqual(self.peer.calls, ["settings_changed"])
@@ -486,7 +488,54 @@ class PeerUpdateApiTests(UpdateApiTests):
         status, _ = self.request("POST", "/api/update/peer/install", {},
                                  headers={"Origin": "http://evil.example"})
         self.assertEqual(status, 403)
+        status, _ = self.request("POST", "/api/update/peer/trust", {"device_id": "aa11bb22", "trusted": True},
+                                 headers={"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
         self.assertEqual(self.peer.calls, [])
+
+    def add_paired_peer(self):
+        with self.state.lock:
+            self.state.config = dict(self.state.config, peers=[
+                {"name": "BOOK-Viktor", "host": "192.168.8.127", "port": 45781, "device_id": "aa11bb22"},
+                {"name": "typed", "host": "192.168.8.50", "port": 45781}])
+
+    def test_trust_only_for_a_paired_device_and_kept_by_the_settings(self):
+        # Viktor 28.11.: "Always accept updates from <PC>" once on the receiver.
+        self.add_paired_peer()
+        status, body = self.request("POST", "/api/update/peer/trust", {"device_id": "ffff0000", "trusted": True})
+        self.assertEqual(status, 409)
+        status, body = self.request("POST", "/api/update/peer/trust", {"device_id": "", "trusted": True})
+        self.assertEqual(status, 409)
+        for bad in ({"device_id": "aa11bb22"}, {"device_id": 7, "trusted": True},
+                    {"device_id": "aa11bb22", "trusted": "yes"},
+                    {"device_id": "aa11bb22", "trusted": True, "extra": 1}):
+            status, _ = self.request("POST", "/api/update/peer/trust", bad)
+            self.assertEqual(status, 400, bad)
+        status, body = self.request("POST", "/api/update/peer/trust", {"device_id": "AA11BB22", "trusted": True})
+        self.assertEqual(status, 200)
+        self.assertEqual([(item["device_id"], item["name"], item["allow_development"])
+                          for item in body["trusted_devices"]], [("aa11bb22", "BOOK-Viktor", True)])
+        self.assertEqual(self.peer.calls, ["settings_changed"])
+        # Saving the policy keeps the trusted device.
+        self.request("POST", "/api/update/peer/settings", {"policy": "notify", "allow_development": False})
+        saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual([item["device_id"] for item in saved["updates"]["from_peers"]["trusted_devices"]],
+                         ["aa11bb22"])
+        self.assertEqual(saved["updates"]["future_update_key"], "kept")
+        status, body = self.request("POST", "/api/update/peer/trust", {"device_id": "aa11bb22", "trusted": False})
+        self.assertEqual((status, body["trusted_devices"]), (200, []))
+
+    def test_remote_install_goes_to_the_runtime(self):
+        asked = []
+        web_api.init(request_peer_install=lambda identity: asked.append(identity) or (
+            (True, "requested") if identity == "device:cc33dd44" else (False, "not_allowed_there")))
+        status, body = self.request("POST", "/api/update/peer/remote-install", {"identity": "device:cc33dd44"})
+        self.assertEqual((status, body["status"]), (202, "requested"))
+        status, body = self.request("POST", "/api/update/peer/remote-install", {"identity": "device:ffff0000"})
+        self.assertEqual((status, body["error"]), (409, "not_allowed_there"))
+        status, _ = self.request("POST", "/api/update/peer/remote-install", {"identity": 5})
+        self.assertEqual(status, 400)
+        self.assertEqual(asked, ["device:cc33dd44", "device:ffff0000"])
 
 
 if __name__ == "__main__":

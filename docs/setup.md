@@ -256,6 +256,26 @@ channel, the source, the last check and the last successful check.
   of the previous version instead of downloading them, otherwise the other PC
   needs internet for them, as for every update.
 
+- **Update both PCs from one place** (from `0.7.8-dev.5`): on the PC with
+  the older version, click **Always accept updates from <PC>** once in that
+  box (only for a device in the device list with its device ID; it also takes
+  that device's development versions; **Stop** takes it back). That PC then
+  fetches and checks every newer version of that device by itself, and the
+  Dashboard of the offering PC shows **Install update on <PC> now**: one
+  click starts the install there (tray message 15 s before, never during a
+  transfer, a clipboard action or forwarding); progress and result follow in
+  the same line. Without that one-time permission it stays an offer.
+- **Every offer is answered** (from `0.7.8-dev.5`): the Dashboard of the
+  offering PC says "waits for a click on <PC>", "did not take update: <this
+  PC> is not in its device list" (click Add at the pair request there),
+  "knows <this PC> only by its address" (it confirms the device ID by itself
+  when it connects, or click Ping there), or "takes no development versions".
+  A PC older than `0.7.8-dev.5` does not answer; after 20 s the line says "no
+  answer" with the likely causes. An entry typed in by address takes the
+  device ID when that address itself answers with it (own connection, Ping,
+  or the check a call of the other PC starts); the caller's name or address
+  alone never upgrades an entry.
+
 - **What the PC with the newer version shows** (from `0.7.1-dev.4`): the
   versions are compared as soon as two paired PCs connect, not at the screen
   edge. The Dashboard shows for each older peer one line: "Older version X",

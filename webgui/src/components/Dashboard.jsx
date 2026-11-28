@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import * as api from '../api.js'
+import ButtonIcon from './ButtonIcon.jsx'
 import { HotkeyConflictBanner, HotkeyStatusList, CLIPBOARD_SLOTS, WHEEL_SLOTS } from './HotkeyStatus.jsx'
 
 export default function Dashboard({ status, onRefresh }) {
@@ -151,7 +152,7 @@ export default function Dashboard({ status, onRefresh }) {
                     <span className={`dot ${p.connected ? 'dot-green' : 'dot-gray'}`} />
                     {p.connected ? 'Connected' : 'Disconnected'}
                   </span>
-                  <PeerUpdateState update={p.update} />
+                  <PeerUpdateState update={p.update} identity={p.identity} name={p.name} onRefresh={onRefresh} />
                 </td>
                 <td>
                   {p.direction ? (
@@ -266,20 +267,62 @@ const PEER_UPDATE_STYLE = {
   updated: { icon: 'fa-circle-check', color: 'var(--green)' },
   failed: { icon: 'fa-circle-xmark', color: 'var(--red)' },
   update_only: { icon: 'fa-triangle-exclamation', color: 'var(--orange)' },
+  // The other PC said why it did not take the update, or (older version)
+  // did not answer at all.
+  declined: { icon: 'fa-circle-exclamation', color: 'var(--orange)' },
+  no_answer: { icon: 'fa-circle-question', color: 'var(--orange)' },
 }
 
 const PEER_UPDATE_BUSY = ['transferring', 'waiting', 'installing', 'restarting']
 // "Connected again, version Y" stays in the notice for ten minutes.
 const PEER_UPDATE_BACK_MS = 10 * 60 * 1000
 
-export function PeerUpdateState({ update }) {
+const REMOTE_INSTALL_ERROR = {
+  not_allowed_there: (name) => `${name} has not allowed updates from this PC yet: on ${name} under Software Update click "Always accept updates from" this PC once.`,
+  not_possible_now: (name) => `${name} cannot start the install right now; try again when the update shows as offered or transferred.`,
+  not_connected: (name) => `${name} is not connected right now.`,
+  no_update: (name) => `${name} has nothing to update from this PC.`,
+}
+
+// Viktor 28.11.: update both PCs from one place. The button appears only when
+// the other PC allowed updates from this one once (update.remote_install);
+// progress and result follow in update.text.
+export function PeerUpdateState({ update, identity, name, onRefresh }) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState(null)
   if (!update?.phase) return null
   const style = PEER_UPDATE_STYLE[update.phase] || { icon: 'fa-circle-info', color: 'var(--text-dim)' }
+  const install = async () => {
+    if (busy || !identity) return
+    setBusy(true)
+    setMessage(null)
+    try {
+      await api.requestPeerInstall(identity)
+      setMessage(`Asked ${name || 'the other PC'} to install FlowShift ${update.target_version || ''}; the steps follow here.`)
+      if (onRefresh) await onRefresh()
+    } catch (e) {
+      const text = REMOTE_INSTALL_ERROR[e.message]
+      setMessage(text ? text(name || 'The other PC') : e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <div data-testid="peer-update-state" data-phase={update.phase}
-      style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, fontSize: '.75rem', color: style.color }}>
-      <i className={`fas ${style.icon}`} aria-hidden="true" />
-      <span>{update.text}</span>
+      style={{ marginTop: 4, fontSize: '.75rem', color: style.color }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <i className={`fas ${style.icon}`} aria-hidden="true" />
+        <span>{update.text}</span>
+      </div>
+      {update.remote_install && (
+        <button type="button" className="btn btn-primary btn-sm peer-remote-install" style={{ marginTop: 4 }}
+          onClick={install} disabled={busy} data-testid="peer-remote-install"
+          title={`Install FlowShift ${update.target_version || ''} on ${name || 'the other PC'} now; it restarts when nobody works on it`}
+          aria-label={`Install update on ${name || 'the other PC'} now`}>
+          <ButtonIcon name="install" /> Install update on {name || 'the other PC'} now
+        </button>
+      )}
+      {message && <div className="update-muted" role="status" data-testid="peer-remote-install-message">{message}</div>}
     </div>
   )
 }

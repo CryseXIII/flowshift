@@ -247,6 +247,156 @@ class PeerUpdateTwoInstances(unittest.TestCase):
         self.assertEqual(ctrl.on_offer(f"device:{SENDER_ID}", self.peer(), self.offer()), "accepted")
         self.wait_state(ctrl, {pu.DOWNLOADED})
 
+    # ── answers to the offering PC (Viktor 28.11. 18:43) ──
+    def wired(self, monitor_clock=None, **extra):
+        """Receiver controller whose reports go into a sender monitor, as over the link."""
+        self.reports = []
+        self.monitor = pu.PeerUpdateMonitor(HIGH, local_name="BOOK-Viktor",
+                                            clock=monitor_clock or time.time)
+        self.link = f"device:{RECEIVER_ID}"
+        self.monitor.on_link(self.link, "LAPTOP", LOW)
+        self.monitor.on_offer_sent(self.link, "LAPTOP", HIGH)
+
+        def report(identity, msg):
+            self.reports.append((identity, msg))
+            # The sender takes a declined answer also from an unpaired PC.
+            self.monitor.on_status(self.link, "LAPTOP", json.loads(json.dumps(msg)))
+        return self.controller(report=report, **extra)
+
+    def test_receiver_says_why_it_declines_and_the_sender_shows_it(self):
+        sender = f"device:{SENDER_ID}"
+        ctrl = self.wired(pairing_hint=lambda identity: pu.PAIRING_ADDRESS_ENTRY)
+        self.assertEqual(ctrl.on_offer(sender, None, self.offer()), "not_paired")
+        identity, msg = self.reports[-1]
+        self.assertEqual(identity, sender)
+        self.assertEqual(msg["declined"], {"code": "not_paired", "pairing": "address_entry"})
+        self.assertEqual(msg["state"], pu.IDLE)
+        self.assertTrue(pu.is_decline_only(msg))
+        view = self.monitor.view(self.link)
+        self.assertEqual(view["phase"], pu.PEER_DECLINED)
+        self.assertIn("knows BOOK-Viktor only by its address", view["text"])
+        self.assertIn("click Ping at BOOK-Viktor", view["text"])
+        self.assertFalse(view["remote_install"])
+        # The same offer again (next link) is not answered twice.
+        ctrl.on_offer(sender, None, self.offer())
+        self.assertEqual(len(self.reports), 1)
+        # Not in the list at all: the Add click on the pair request.
+        ctrl = self.wired(pairing_hint=lambda identity: pu.PAIRING_MISSING)
+        ctrl.on_offer(sender, None, self.offer())
+        self.assertIn("click Add at \"BOOK-Viktor wants to connect\"", self.monitor.view(self.link)["text"])
+        # Stable channel without the tick: development version declined.
+        self.settings["channel"] = "stable"
+        ctrl = self.wired()
+        self.assertEqual(ctrl.on_offer(sender, self.peer(), self.offer()), pu.DECLINE_DEVELOPMENT)
+        self.assertEqual(self.reports[-1][1]["declined"], {"code": pu.DECLINE_DEVELOPMENT})
+        view = self.monitor.view(self.link)
+        self.assertEqual(view["phase"], pu.PEER_DECLINED)
+        self.assertIn("takes no development versions", view["text"])
+        self.assertIn("Always accept updates from BOOK-Viktor", view["text"])
+        self.assertEqual(ctrl.snapshot()["declined_offer"]["version"], HIGH)
+        self.assertEqual(self.sender.requests, [])
+
+    def test_notify_answer_says_it_waits_for_a_click_there(self):
+        ctrl = self.wired()
+        self.assertEqual(ctrl.on_offer(f"device:{SENDER_ID}", self.peer(), self.offer()), "accepted")
+        msg = self.reports[-1][1]
+        self.assertEqual((msg["state"], msg["policy"], msg["trusts_sender"]), (pu.AVAILABLE, "notify", False))
+        view = self.monitor.view(self.link)
+        self.assertEqual(view["phase"], pu.PEER_OFFERED)
+        self.assertIn("waits for a click on LAPTOP", view["text"])
+        self.assertFalse(view["remote_install"])
+        # Asking to install without the one-time permission: still only an offer.
+        self.assertEqual(ctrl.on_install_request(f"device:{SENDER_ID}", self.peer(),
+                                                 {"type": pu.T_INSTALL_REQUEST, "version": HIGH}),
+                         pu.DECLINE_NOT_TRUSTED)
+        time.sleep(0.2)
+        self.assertEqual(self.handoffs, [])
+        self.assertEqual(self.sender.requests, [])
+        self.assertEqual(ctrl.snapshot()["state"], pu.AVAILABLE)
+        self.assertIn("has not allowed updates from BOOK-Viktor", self.monitor.view(self.link)["text"])
+
+    def test_old_receiver_without_answer_is_shown_after_the_wait(self):
+        now = [1000.0]
+        monitor = pu.PeerUpdateMonitor(HIGH, local_name="BOOK-Viktor", clock=lambda: now[0])
+        link = "device:cc33dd44"
+        monitor.on_link(link, "LAPTOP-K85O4NIN", LOW)
+        monitor.on_offer_sent(link, "LAPTOP-K85O4NIN", HIGH)
+        self.assertEqual(monitor.view(link)["phase"], pu.PEER_OLDER)
+        now[0] += pu.OFFER_ANSWER_SECONDS + 1
+        view = monitor.view(link)
+        self.assertEqual(view["phase"], pu.PEER_NO_ANSWER)
+        self.assertIn("no answer from LAPTOP-K85O4NIN", view["text"])
+        self.assertIn("does not have BOOK-Viktor with its device ID", view["text"])
+        self.assertIn("waits for a click there", view["text"])
+        # A new link starts a new offer and a new wait.
+        monitor.on_unlink(link)
+        monitor.on_link(link, "LAPTOP-K85O4NIN", LOW)
+        self.assertEqual(monitor.view(link)["phase"], pu.PEER_OLDER)
+
+    def test_trusted_sender_installs_from_one_place_with_progress_and_result(self):
+        # Viktor 28.11.: allowed once on the receiver, then one button on the sender.
+        self.settings["channel"] = "stable"
+        self.settings["from_peers"]["trusted_devices"] = [
+            {"device_id": SENDER_ID, "name": "Viktor-PC", "allow_development": True}]
+        ctrl = self.wired(remote_announce_seconds=0.0)
+        self.assertEqual(ctrl.on_offer(f"device:{SENDER_ID}", self.peer(), self.offer()), "accepted")
+        # Fetched by itself (setting is notify), but not installed.
+        self.wait_state(ctrl, {pu.DOWNLOADED})
+        time.sleep(0.2)
+        self.assertEqual(self.handoffs, [])
+        self.assertTrue(ctrl.snapshot()["offer"]["trusted"])
+        view = self.monitor.view(self.link)
+        self.assertEqual(view["phase"], pu.PEER_READY)
+        self.assertTrue(view["remote_install"])
+        self.assertIn("ready to install from here", view["text"])
+        phases = []
+        original = self.monitor.on_status
+
+        def track(identity, name, msg):
+            phase = original(identity, name, msg)
+            phases.append(phase)
+            return phase
+        self.monitor.on_status = track
+        self.assertTrue(self.monitor.install_requested(self.link))
+        self.assertEqual(ctrl.on_install_request(f"device:{SENDER_ID}", self.peer(),
+                                                 {"type": pu.T_INSTALL_REQUEST, "version": HIGH}), "started")
+        self.assertTrue(self.shutdown.wait(10), self.lines)
+        self.assertEqual([h[:2] for h in self.handoffs], [(LOW, HIGH)])
+        self.assertIn(pu.PEER_INSTALLING, phases)
+        self.assertEqual(phases[-1], pu.PEER_RESTARTING)
+        self.assertTrue(any("asked to install FlowShift" in line for line in self.lines))
+        # After the restart the receiver runs the new version: "updated" on the sender.
+        self.monitor.on_unlink(self.link)
+        self.assertEqual(self.monitor.on_link(self.link, "LAPTOP", HIGH), pu.PEER_UPDATED)
+        self.assertIn(f"version {HIGH}", self.monitor.view(self.link)["text"])
+
+    def test_install_request_of_another_device_or_without_offer_is_refused(self):
+        self.settings["from_peers"]["trusted_devices"] = [{"device_id": SENDER_ID}]
+        ctrl = self.wired()
+        self.assertEqual(ctrl.on_install_request(f"device:{SENDER_ID}", self.peer(),
+                                                 {"type": pu.T_INSTALL_REQUEST, "version": HIGH}),
+                         pu.DECLINE_NO_OFFER)
+        self.assertEqual(ctrl.on_install_request("device:ffff0000", None,
+                                                 {"type": pu.T_INSTALL_REQUEST, "version": HIGH}),
+                         pu.DECLINE_NOT_PAIRED)
+        other = {"name": "Other", "host": "127.0.0.1", "port": self.sender.port, "device_id": "ffff0000"}
+        self.assertEqual(ctrl.on_install_request("device:ffff0000", other,
+                                                 {"type": pu.T_INSTALL_REQUEST, "version": HIGH}),
+                         pu.DECLINE_NOT_TRUSTED)
+        self.assertEqual(self.handoffs, [])
+
+    def test_trust_granted_later_takes_the_declined_offer(self):
+        self.settings["channel"] = "stable"
+        ctrl = self.wired()
+        self.assertEqual(ctrl.on_offer(f"device:{SENDER_ID}", self.peer(), self.offer()),
+                         pu.DECLINE_DEVELOPMENT)
+        self.settings["from_peers"]["trusted_devices"] = [
+            {"device_id": SENDER_ID, "allow_development": True}]
+        self.assertEqual(ctrl.settings_changed(), "accepted")
+        self.wait_state(ctrl, {pu.DOWNLOADED})
+        self.assertIsNone(ctrl.snapshot()["declined_offer"])
+        self.assertTrue(self.monitor.view(self.link)["remote_install"])
+
     # ── refusal ──
     def test_unpaired_device_and_older_version_are_ignored(self):
         self.settings["from_peers"]["policy"] = "install"
@@ -639,9 +789,31 @@ class PeerUpdateRules(unittest.TestCase):
     def test_settings_default_to_notify_without_development_versions(self):
         import config_schema
         updates = config_schema.normalize_updates({})
-        self.assertEqual(updates["from_peers"], {"policy": "notify", "allow_development": False})
+        self.assertEqual(updates["from_peers"], {"policy": "notify", "allow_development": False,
+                                                 "trusted_devices": []})
         updates = config_schema.normalize_updates({"from_peers": {"policy": "force", "allow_development": "yes"}})
-        self.assertEqual(updates["from_peers"], {"policy": "notify", "allow_development": True})
+        self.assertEqual(updates["from_peers"], {"policy": "notify", "allow_development": True,
+                                                 "trusted_devices": []})
+
+    def test_trusted_devices_are_normalized(self):
+        import config_schema
+        updates = config_schema.normalize_updates({"from_peers": {"trusted_devices": [
+            {"device_id": " AB12cd ", "name": "BOOK-Viktor"},
+            {"device_id": "ab12cd", "name": "twice"},
+            {"device_id": "../bad"}, "not a dict", {"name": "no id"},
+            {"device_id": "ef34", "allow_development": False, "since": "2026-11-28T18:00:00Z"},
+        ]}})
+        self.assertEqual(updates["from_peers"]["trusted_devices"], [
+            {"device_id": "ab12cd", "name": "BOOK-Viktor", "allow_development": True, "since": ""},
+            {"device_id": "ef34", "name": "", "allow_development": False, "since": "2026-11-28T18:00:00Z"},
+        ])
+        many = [{"device_id": f"d{index}"} for index in range(40)]
+        updates = config_schema.normalize_updates({"from_peers": {"trusted_devices": many}})
+        self.assertEqual(len(updates["from_peers"]["trusted_devices"]), config_schema.MAX_TRUSTED_DEVICES)
+        peer = {"name": "BOOK", "device_id": "AB12CD"}
+        self.assertIsNotNone(pu.device_trust({"trusted_devices": [{"device_id": "ab12cd"}]}, peer))
+        self.assertIsNone(pu.device_trust({"trusted_devices": [{"device_id": "ab12cd"}]}, {"host": "10.0.0.2"}))
+        self.assertIsNone(pu.device_trust({"trusted_devices": []}, peer))
 
 
 class PeerUpdateMonitorRules(unittest.TestCase):

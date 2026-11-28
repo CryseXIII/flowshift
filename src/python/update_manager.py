@@ -83,6 +83,10 @@ EXTERNAL_RESULT_STATUSES = frozenset({
     "success", "failed", "rollback_success", "rollback_failed",
 })
 _INSTALL_OPERATIONS = frozenset({INSTALL_HANDOFF, INSTALLING, RESTARTING})
+# After an install the updater writes its result only after its health check
+# of the new version: read the file again while it may still come.
+RESULT_WATCH_SECONDS = 300.0
+RESULT_WATCH_INTERVAL = 2.0
 INSTALL_CAUSE_FOLDER_IN_USE = "program_folder_in_use"
 INSTALL_CAUSE_NOT_STOPPED = "runtime_did_not_stop"
 INSTALL_CAUSE_INSTALLER = "installer_failed"
@@ -246,7 +250,10 @@ class UpdateManager:
                 self._elevated = None
         self._install_lock_check = install_lock_check or (
             lambda: install_lock.is_locked(self.data_dir))
+        finished_install = self._resolve_finished_install()
         self._ingest_external_result()
+        if finished_install:
+            self._watch_external_result()
         # Right after a manual install_flowshift.ps1 run the automatic policy
         # waits for its next regular check (one development check interval)
         # instead of updating at once: on 21.11. a manual install of an older
@@ -862,6 +869,67 @@ class UpdateManager:
         except InvalidStateTransition:
             self._patch(**changes)
 
+    def _resolve_finished_install(self):
+        """The runtime stopped for an install and now runs its target version.
+
+        The external updater starts the new version for its health check and
+        writes ``last_update_result.json`` only after that check, so the new
+        process finds the "installing" state of the old one and, at most, the
+        result of an earlier run. Running the target version is the success:
+        ``up_to_date`` instead of "interrupted" (BOOK-Viktor 28.11. 18:31,
+        ``state=error`` after a successful update). Returns True when it did.
+        """
+        snapshot = self._machine.snapshot()
+        error = snapshot.get("last_error")
+        if not (snapshot.get("state") == ERROR and isinstance(error, dict)
+                and error.get("code") == "interrupted_operation"
+                and error.get("operation") in _INSTALL_OPERATIONS):
+            return False
+        asset = snapshot.get("downloaded_asset")
+        targets = {snapshot.get("latest_version"),
+                   asset.get("version") if isinstance(asset, dict) else None}
+        if self.current_version not in targets:
+            return False
+        notices = [item for item in snapshot.get("recovery_notices", [])
+                   if not (isinstance(item, dict) and item.get("code") == "interrupted_operation")]
+        self._machine.transition(
+            UP_TO_DATE,
+            latest_version=self.current_version,
+            downloaded_asset=None,
+            last_error=None,
+            recovery_notices=notices,
+        )
+        _emit(self._logger, "install_finished",
+              f"Update to {self.current_version} installed; this is the new version "
+              "(the updater writes its result after its health check)")
+        return True
+
+    def _watch_external_result(self, timeout=RESULT_WATCH_SECONDS, interval=RESULT_WATCH_INTERVAL):
+        """Read ``last_update_result.json`` again once the updater wrote it."""
+        path = self.data_dir / "updates" / "last_update_result.json"
+
+        def stamp():
+            try:
+                return path.stat().st_mtime_ns
+            except OSError:
+                return None
+
+        first = stamp()
+
+        def watch():
+            deadline = time.monotonic() + timeout
+            while not self._shutdown.wait(interval):
+                if stamp() != first:
+                    self._ingest_external_result()
+                    self._publish_status()
+                    return
+                if time.monotonic() >= deadline:
+                    return
+
+        thread = threading.Thread(target=watch, name="FlowShiftUpdateResultWatch", daemon=True)
+        thread.start()
+        return thread
+
     def _ingest_external_result(self):
         path = self.data_dir / "updates" / "last_update_result.json"
         try:
@@ -883,7 +951,13 @@ class UpdateManager:
                              "finished_at", "result", "error"}:
                 raise ValueError("unexpected result field")
             if value["result"] == "success":
-                if value["to_version"] == self.current_version:
+                if (value["to_version"] != self.current_version
+                        and value["from_version"] != self.current_version):
+                    # A record of an earlier run (BOOK-Viktor 28.11. 18:31: the
+                    # updater starts the new version for its health check before
+                    # it writes the result of this run). Not an error.
+                    self._machine.patch(last_update_result=value)
+                elif value["to_version"] == self.current_version:
                     try:
                         self._machine.transition(
                             UP_TO_DATE,

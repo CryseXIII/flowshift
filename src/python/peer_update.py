@@ -105,6 +105,10 @@ T_CHUNK = "peer_update_chunk"
 T_DONE = "peer_update_done"
 # Receiver -> sender: what happens with the offered update (display only).
 T_STATUS = "peer_update_status"
+# Sender -> receiver: "install the offered update now" (button on the sending
+# PC). Only obeyed when the receiver allowed updates from exactly that device
+# once (``trusted_devices``); older receivers ignore the unknown type.
+T_INSTALL_REQUEST = "peer_update_install_request"
 
 # Version of the update messages above, sent in the hello. They only ever get
 # new optional fields, so every FlowShift with peer updates understands every
@@ -144,6 +148,28 @@ RESTART_ESTIMATE_SECONDS = 90
 # A record of the last handoff older than this is not reported again.
 REPORT_MAX_AGE_SECONDS = 24 * 3600
 MAX_MESSAGE_LENGTH = 300
+# Since 0.7.8-dev.5 every receiver answers an offer (accepted, waits for a
+# click, declined with the reason). A receiver that stays silent this long
+# after an offer is older and declined it without saying why.
+OFFER_ANSWER_SECONDS = 20.0
+# "Install now" from the sending PC: the receiver still says for this long
+# that it restarts (tray message) and can cancel.
+REMOTE_ANNOUNCE_SECONDS = 15.0
+
+# Why a receiver declined an offer or an install request (``declined.code``).
+DECLINE_NOT_PAIRED = "not_paired"
+DECLINE_DEVELOPMENT = "development_version_not_allowed"
+DECLINE_NOT_NEWER = "not_newer"
+DECLINE_NOT_TRUSTED = "not_trusted"
+DECLINE_NO_OFFER = "no_offer"
+DECLINE_BUSY = "busy"
+# How the receiver knows the sender when it declined as not paired
+# (``declined.pairing``): only by an address it has not confirmed yet, or not at all.
+PAIRING_ADDRESS_ENTRY = "address_entry"
+PAIRING_MISSING = "missing"
+_DECLINE_CODES = frozenset({DECLINE_NOT_PAIRED, DECLINE_DEVELOPMENT, DECLINE_NOT_NEWER, DECLINE_NOT_TRUSTED,
+                            DECLINE_NO_OFFER, DECLINE_BUSY, "invalid_version", "development_checkout",
+                            "lower_than_known"})
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _DEVICE_ID = re.compile(r"^[0-9a-z][0-9a-z_-]{0,63}$")
@@ -252,6 +278,23 @@ def trusted_peer(peers, identity, own_device_id=""):
     for peer in peers or []:
         if isinstance(peer, dict) and normalize_device_id(peer.get("device_id")) == device_id:
             return peer
+    return None
+
+
+def device_trust(from_peers, peer):
+    """Entry of ``from_peers["trusted_devices"]`` for the paired ``peer``.
+
+    The user of this PC allowed once that updates of exactly this device ID
+    are fetched by themselves and installed when that device asks for it
+    (Viktor 28.11.: update both PCs from one place). Needs a paired entry; a
+    device known by name or address is never trusted.
+    """
+    device_id = normalize_device_id((peer or {}).get("device_id"))
+    if not device_id or not isinstance(from_peers, dict):
+        return None
+    for item in from_peers.get("trusted_devices") or []:
+        if isinstance(item, dict) and normalize_device_id(item.get("device_id")) == device_id:
+            return item
     return None
 
 
@@ -738,9 +781,10 @@ class PeerUpdateController:
 
     def __init__(self, *, data_dir, installed_version, settings_getter, own_device_id_getter,
                  open_channel, handoff, safety_query=None, busy_check=None, reserve=None, release=None,
-                 shutdown_callback=None, report=None,
+                 shutdown_callback=None, report=None, pairing_hint=None,
                  notify=None, log=None, status_callback=None, development_mode=False,
-                 announce_seconds=ANNOUNCE_SECONDS, safety_poll=SAFETY_POLL_SECONDS,
+                 announce_seconds=ANNOUNCE_SECONDS, remote_announce_seconds=REMOTE_ANNOUNCE_SECONDS,
+                 safety_poll=SAFETY_POLL_SECONDS,
                  retry_pause=RETRY_PAUSE_SECONDS, clock=time.time):
         self._data_dir = Path(data_dir)
         self._installed = installed_version
@@ -754,7 +798,13 @@ class PeerUpdateController:
         self._release = release
         self._install_after_download = False
         self._install_automatic = False
+        self._install_remote = False
         self._shutdown_callback = shutdown_callback
+        # pairing_hint(identity) -> PAIRING_ADDRESS_ENTRY / PAIRING_MISSING:
+        # which one click is missing on this PC when an offer is declined as
+        # not paired (told to the sending PC).
+        self._pairing_hint = pairing_hint
+        self._remote_announce_seconds = float(remote_announce_seconds)
         # report(identity, msg) sends a peer_update_status to the PC that
         # offered the update (shown on its Dashboard).
         self._report_fn = report
@@ -785,6 +835,10 @@ class PeerUpdateController:
         # Newer version offered by a device that is not paired here: shown in
         # the WebGUI with what to do, never fetched.
         self._unpaired = None
+        # Offer of a paired device declined by a setting (development version):
+        # (identity, peer, msg) to take it again after the setting changed.
+        self._declined_offer = None
+        self._declined_view = None
         self._history = []
         self._last = self._load_last()
 
@@ -845,10 +899,57 @@ class PeerUpdateController:
             updates = config_schema.normalize_updates(None)
         return updates["channel"], updates["from_peers"], updates["enabled"]
 
+    @staticmethod
+    def _allows_development(settings, trust):
+        return bool(settings["allow_development"] or (trust and trust.get("allow_development")))
+
+    @staticmethod
+    def _effective_policy(settings, trust):
+        """A trusted device's update is at least fetched by itself; installing
+        then needs its "install now" (or this PC's own policy ``install``)."""
+        if trust is not None and settings["policy"] == POLICY_NOTIFY:
+            return POLICY_DOWNLOAD
+        return settings["policy"]
+
+    def _decline(self, identity, version, code, pairing=None):
+        """Tell the offering PC why nothing happens with its offer (since
+        0.7.8-dev.5; before, the sender saw nothing at all)."""
+        if self._report_fn is None or not identity:
+            return False
+        declined = {"code": code}
+        if pairing:
+            declined["pairing"] = pairing
+        msg = {"type": T_STATUS, "update_protocol": UPDATE_PROTOCOL, "state": IDLE,
+               "installed_version": self._installed, "declined": declined}
+        if _canonical(version) is not None:
+            msg["version"] = version
+        key = json.dumps(msg, sort_keys=True)
+        with self._report_lock:
+            if self._last_report.get(identity) == key:
+                return False
+            self._last_report[identity] = key
+        try:
+            self._report_fn(identity, msg)
+        except Exception:
+            with self._report_lock:
+                self._last_report.pop(identity, None)
+            return False
+        return True
+
+    def _pairing(self, identity):
+        if self._pairing_hint is None:
+            return PAIRING_MISSING
+        try:
+            value = self._pairing_hint(identity)
+        except Exception:
+            value = None
+        return value if value in {PAIRING_ADDRESS_ENTRY, PAIRING_MISSING} else PAIRING_MISSING
+
     # ── inputs ──
     def on_offer(self, identity, peer, msg):
         """An offer arrived over the link of ``identity``; ``peer`` is the entry
-        of this PC's device list for it (None = not paired)."""
+        of this PC's device list for it (None = not paired). Every outcome is
+        answered, so the offering PC can show it."""
         offer = validate_offer(msg)
         name = str((peer or {}).get("name") or (msg or {}).get("device_name") or identity)[:MAX_NAME_LENGTH]
         if offer is None:
@@ -862,46 +963,76 @@ class PeerUpdateController:
                 self._log("WARN", f"offer of {offer['version']} from {name} ignored: not in this PC's "
                                   "device list with its device ID")
             self._publish()
+            self._decline(identity, offer["version"], DECLINE_NOT_PAIRED, self._pairing(identity))
             return "not_paired"
         channel, settings, enabled = self._settings()
+        trust = device_trust(settings, peer)
         ok, reason = accept_decision(self._installed, offer["version"], channel,
-                                     settings["allow_development"])
+                                     self._allows_development(settings, trust))
         if not ok:
             if reason != "not_newer":
                 self._log("INFO", f"offer of {offer['version']} from {name} not accepted ({reason})")
+            if reason == DECLINE_DEVELOPMENT:
+                # Shown in Software Update with "Always accept updates from
+                # <PC>"; taken again when a setting allows it.
+                with self._lock:
+                    self._declined_offer = (identity, dict(peer), dict(msg))
+                    self._declined_view = {"peer_name": name, "version": offer["version"], "reason": reason,
+                                           "peer_device_id": normalize_device_id(peer.get("device_id")),
+                                           "received_at": _now_text()}
+                self._publish()
+            self._decline(identity, offer["version"], reason)
             return reason
+        policy =self._effective_policy(settings, trust)
         offer.update(identity=identity, peer_name=name, peer=dict(peer), received_at=_now_text())
         with self._lock:
             current = self._offer
+            same_sender = current is not None and current.get("identity") == identity
             if self._state in {DOWNLOADING, WAITING, INSTALLING}:
-                return "busy"
-            if current is not None and current["version"] == offer["version"] \
+                result = "busy"
+            elif current is not None and current["version"] == offer["version"] \
                     and current["sha256"] == offer["sha256"]:
                 current.update(identity=identity, peer=dict(peer), peer_name=name)
+                same_sender = True
                 retry = (self._state == FAILED and (self._error or {}).get("code") in TRANSIENT_ERRORS)
-                if not retry:
-                    return "known"
+                result = None if retry else "known"
+                if retry:
+                    self._state = AVAILABLE
+                    self._error = None
+                    offer = current
+            elif current is not None and parse_semver(current["version"]) > parse_semver(offer["version"]):
+                result = "lower_than_known"
+            else:
+                result = None
+            if result is None:
+                self._declined_offer = None
+                self._declined_view = None
+                self._offer = offer
                 self._state = AVAILABLE
                 self._error = None
-                offer = current
-            if current is not None and parse_semver(current["version"]) > parse_semver(offer["version"]):
-                return "lower_than_known"
-            self._offer = offer
-            self._state = AVAILABLE
-            self._error = None
-            self._progress = None
-            self._package = None
+                self._progress = None
+                self._package = None
+        if result is not None:
+            # The same offer again (every new link offers): repeat the state.
+            if same_sender:
+                self._send_report(identity, force=True)
+            else:
+                self._decline(identity, offer["version"],
+                              DECLINE_BUSY if result == "busy" else "lower_than_known")
+            return result
         self._log("INFO", f"{name} offers FlowShift {offer['version']} "
-                          f"({offer['size']} bytes); setting: {settings['policy']}")
+                          f"({offer['size']} bytes); setting: {settings['policy']}"
+                          + (f"; updates from {name} are allowed here" if trust else ""))
         if offer["version"] not in self._notified:
             self._notified.add(offer["version"])
             self._tell(f"{name} has FlowShift {offer['version']}",
                        {POLICY_NOTIFY: "Open Software Update to download and install it.",
-                        POLICY_DOWNLOAD: "FlowShift downloads it; click Install in Software Update.",
+                        POLICY_DOWNLOAD: "FlowShift downloads it; click Install in Software Update"
+                                         + (f" or Install now on {name}." if trust else "."),
                         POLICY_INSTALL: "FlowShift downloads and installs it and then restarts."}
-                       [settings["policy"]])
+                       [policy])
         self._publish()
-        if enabled and settings["policy"] in {POLICY_DOWNLOAD, POLICY_INSTALL}:
+        if enabled and policy in {POLICY_DOWNLOAD, POLICY_INSTALL}:
             if self._held(offer["version"]):
                 failure = self._last_failure(offer["version"]) or {}
                 self._log("WARN", f"automatic install of {offer['version']} paused after "
@@ -913,7 +1044,7 @@ class PeerUpdateController:
                                f"Installing it failed {self._failed_attempts(offer['version'])} times; "
                                f"FlowShift {self._installed} keeps running. Software Update has the reason.")
             else:
-                self._start(install=settings["policy"] == POLICY_INSTALL, automatic=True)
+                self._start(install=policy == POLICY_INSTALL, automatic=True)
         return "accepted"
 
     def _failed_attempts(self, version):
@@ -957,9 +1088,18 @@ class PeerUpdateController:
         with self._lock:
             offer = self._offer
             state = self._state
+            declined = self._declined_offer
         if offer is None:
+            if declined is not None:
+                # E.g. "Always accept updates from <PC>" or "also development
+                # versions" was just saved: take the declined offer again.
+                with self._lock:
+                    self._declined_offer = None
+                return self.on_offer(*declined)
             return None
-        ok, reason = accept_decision(self._installed, offer["version"], channel, settings["allow_development"])
+        trust = device_trust(settings, offer.get("peer"))
+        ok, reason = accept_decision(self._installed, offer["version"], channel,
+                                     self._allows_development(settings, trust))
         if not ok:
             with self._lock:
                 if self._state in {AVAILABLE, DOWNLOADED, FAILED}:
@@ -970,13 +1110,57 @@ class PeerUpdateController:
             self._log("INFO", f"offer of {offer['version']} dropped after the settings change ({reason})")
             self._publish()
             return reason
+        # The sending PC learns at once whether it may start the install now.
+        self._send_report()
         if not enabled or self._held(offer["version"]):
             return None
-        if state == AVAILABLE and settings["policy"] in {POLICY_DOWNLOAD, POLICY_INSTALL}:
-            return self._start(install=settings["policy"] == POLICY_INSTALL, automatic=True)
-        if state == DOWNLOADED and settings["policy"] == POLICY_INSTALL:
+        policy = self._effective_policy(settings, trust)
+        if state == AVAILABLE and policy in {POLICY_DOWNLOAD, POLICY_INSTALL}:
+            return self._start(install=policy == POLICY_INSTALL, automatic=True)
+        if state == DOWNLOADED and policy == POLICY_INSTALL:
             return self._start(install=True, automatic=True)
         return None
+
+    def on_install_request(self, identity, peer, msg):
+        """The offering PC asks to install its offered update now (its button
+        "Install update on <this PC> now"). Obeyed only when the user of this
+        PC allowed updates from exactly that device once; otherwise it stays
+        an offer and the sender is told which click is missing here."""
+        version = (msg or {}).get("version") if isinstance(msg, dict) else None
+        if peer is None:
+            self._decline(identity, version, DECLINE_NOT_PAIRED, self._pairing(identity))
+            return DECLINE_NOT_PAIRED
+        name = str(peer.get("name") or identity)[:MAX_NAME_LENGTH]
+        channel, settings, enabled = self._settings()
+        if device_trust(settings, peer) is None:
+            self._log("INFO", f"{name} asked to install its update now; not done: updates from {name} "
+                              "are not allowed on this PC (Software Update > Always accept updates)")
+            self._decline(identity, version, DECLINE_NOT_TRUSTED)
+            return DECLINE_NOT_TRUSTED
+        with self._lock:
+            offer = self._offer
+            matches = (offer is not None and offer.get("identity") == identity
+                       and (version is None or offer["version"] == version))
+            if matches and self._state in {DOWNLOADING, WAITING, INSTALLING}:
+                if self._state == DOWNLOADING:
+                    self._install_after_download = True
+                    self._install_automatic = False
+                    self._install_remote = True
+                running = True
+            else:
+                running = False
+        if not matches:
+            self._decline(identity, version, DECLINE_NO_OFFER)
+            return DECLINE_NO_OFFER
+        if running:
+            self._send_report(identity, force=True)
+            return "already_running"
+        self._log("INFO", f"{name} asked to install FlowShift {offer['version']} now "
+                          f"(updates from {name} are allowed on this PC)")
+        result = self._start(install=True, automatic=False, remote=True)
+        if result not in {"started", "already_running"}:
+            self._decline(identity, offer["version"], result)
+        return result
 
     # ── user actions ──
     def download(self):
@@ -993,7 +1177,7 @@ class PeerUpdateController:
         self._log("INFO", "cancelled by the user")
         return True
 
-    def _start(self, install, automatic):
+    def _start(self, install, automatic, remote=False):
         with self._lock:
             if self._development_mode:
                 return "development_checkout"
@@ -1003,10 +1187,12 @@ class PeerUpdateController:
                 if install and self._state == DOWNLOADING:
                     self._install_after_download = True
                     self._install_automatic = automatic
+                    self._install_remote = bool(remote)
                 return "already_running"
             self._cancel.clear()
             self._install_after_download = bool(install)
             self._install_automatic = bool(automatic)
+            self._install_remote = bool(remote)
             have_package = self._state == DOWNLOADED and self._package is not None
             self._state = WAITING if (have_package and install) else DOWNLOADING
             if self._state == DOWNLOADING:
@@ -1035,8 +1221,10 @@ class PeerUpdateController:
                 if path is None:
                     return
             if not self._install_after_download:
+                trusted = device_trust(self._settings()[1], offer.get("peer")) is not None
                 self._log("INFO", f"FlowShift {offer['version']} from {name} is downloaded and checked; "
-                                  "click Install to install it")
+                                  "click Install to install it"
+                                  + (f" (or Install now on {name})" if trusted else ""))
                 return
             self._install(offer)
         except Exception as exc:  # never let the worker die silently
@@ -1063,7 +1251,8 @@ class PeerUpdateController:
             path = download_package(opener, offer, self._own_device_id(), downloads, progress=progress,
                                     cancel=self._cancel, pause=self._retry_pause, sleep=self._cancel.wait)
             channel, settings, _ = self._settings()
-            verify_package(path, offer, self._installed, channel, settings["allow_development"])
+            verify_package(path, offer, self._installed, channel,
+                           self._allows_development(settings, device_trust(settings, offer.get("peer"))))
         except PeerPackageError as exc:
             if exc.code not in {"cancelled"}:
                 for leftover in (downloads / package_file_name(offer["version"]),):
@@ -1090,14 +1279,17 @@ class PeerUpdateController:
     def _install(self, offer):
         name = offer["peer_name"]
         automatic = self._install_automatic
-        announce = self._announce_seconds if automatic else 0.0
+        remote = self._install_remote
+        announce = (self._announce_seconds if automatic
+                    else self._remote_announce_seconds if remote else 0.0)
         with self._lock:
             self._state = WAITING
             self._install_at = self._clock() + announce
             self._wait_reason = None
         if announce > 0:
             self._tell(f"FlowShift {offer['version']} from {name}",
-                       f"FlowShift installs it and restarts in about {int(announce)} seconds, "
+                       (f"Started on {name}. " if remote else "")
+                       + f"FlowShift installs it and restarts in about {int(announce)} seconds, "
                        "not during a transfer or while forwarding. Cancel in Software Update.")
         self._log("INFO", f"install of {offer['version']} from {name} announced; FlowShift restarts "
                           "when no transfer, clipboard action or forwarding runs")
@@ -1202,7 +1394,9 @@ class PeerUpdateController:
         version = offer["version"] if offer else None
         msg = {"type": T_STATUS, "update_protocol": UPDATE_PROTOCOL, "state": state,
                "installed_version": self._installed, "version": version,
-               "policy": settings["policy"], "automatic_enabled": bool(enabled)}
+               "policy": settings["policy"], "automatic_enabled": bool(enabled),
+               # The sending PC may start the install from there (button).
+               "trusts_sender": bool(offer) and device_trust(settings, offer.get("peer")) is not None}
         if state == DOWNLOADING and progress and progress.get("total"):
             msg["percent"] = max(0, min(100, int(progress["bytes"] * 100 / progress["total"])))
         if state == WAITING:
@@ -1322,7 +1516,13 @@ class PeerUpdateController:
                     "version": offer["version"], "size": offer["size"], "peer_name": offer["peer_name"],
                     "development": not parse_semver(offer["version"]).is_stable,
                     "received_at": offer["received_at"],
+                    "peer_device_id": normalize_device_id((offer.get("peer") or {}).get("device_id")),
+                    "trusted": device_trust(settings, offer.get("peer")) is not None,
                 },
+                "declined_offer": dict(self._declined_view) if self._declined_view else None,
+                # Devices whose updates this PC takes by itself and installs
+                # when they ask (Always accept updates from <PC>).
+                "trusted_devices": [dict(item) for item in settings.get("trusted_devices") or []],
                 "progress": dict(self._progress) if self._progress else None,
                 "install_at": (_dt.datetime.fromtimestamp(self._install_at, _dt.timezone.utc)
                                .strftime("%Y-%m-%dT%H:%M:%SZ") if self._install_at else None),
@@ -1358,6 +1558,13 @@ PEER_RESTARTING = "restarting"
 PEER_UPDATED = "updated"
 PEER_FAILED = "failed"
 PEER_UPDATE_ONLY = "update_only"
+# The receiver said why nothing happens with the offer (``declined``).
+PEER_DECLINED = "declined"
+# No answer within OFFER_ANSWER_SECONDS: a receiver older than 0.7.8-dev.5
+# that declined without saying why (or waits for a click there).
+PEER_NO_ANSWER = "no_answer"
+# Phases in which "Install update on <PC> now" can start the install there.
+REMOTE_INSTALL_PHASES = frozenset({PEER_OFFERED, PEER_READY, PEER_INTERRUPTED, PEER_FAILED})
 
 # While a peer is in one of these, a switch to it is refused with a message.
 SWITCH_BLOCKING = frozenset({PEER_INSTALLING, PEER_RESTARTING})
@@ -1409,7 +1616,21 @@ def validate_status(msg):
         value = msg.get(key)
         if isinstance(value, dict):
             result[key] = {"code": _short(value.get("code"), 40), "message": _short(value.get("message"))}
+    declined = msg.get("declined")
+    if isinstance(declined, dict):
+        code = _short(declined.get("code"), 40)
+        pairing = declined.get("pairing")
+        result["declined"] = {"code": code if code in _DECLINE_CODES else "other",
+                              "pairing": pairing if pairing in {PAIRING_ADDRESS_ENTRY, PAIRING_MISSING} else None}
+    result["trusts_sender"] = msg.get("trusts_sender") is True
     return result
+
+
+def is_decline_only(msg):
+    """A ``peer_update_status`` that only says the offer was declined (and
+    why): shown also from a device that is not paired here."""
+    status = validate_status(msg)
+    return bool(status and status["state"] == IDLE and status.get("declined"))
 
 
 class PeerUpdateMonitor:
@@ -1421,8 +1642,12 @@ class PeerUpdateMonitor:
     """
 
     def __init__(self, local_version, *, notify=None, log=None, on_change=None, clock=time.time,
-                 restart_timeout=RESTART_TIMEOUT_SECONDS):
+                 restart_timeout=RESTART_TIMEOUT_SECONDS, local_name="",
+                 answer_timeout=OFFER_ANSWER_SECONDS):
         self._local = local_version
+        # This PC's name in the texts ("click Always accept updates from <it>").
+        self._local_name = local_name
+        self._answer_timeout = float(answer_timeout)
         self._notify = notify
         self._log_fn = log
         self._on_change = on_change
@@ -1468,11 +1693,41 @@ class PeerUpdateMonitor:
             entry["since"] = self._clock()
         entry["phase"] = phase
         for key in ("percent", "wait_reason", "install_in_seconds", "restart_seconds", "error",
-                    "paused", "failed_attempts", "policy"):
+                    "paused", "failed_attempts", "policy", "declined"):
             entry.pop(key, None)
         entry.update({key: value for key, value in fields.items() if value is not None})
 
+    def _local_label(self):
+        value = self._local_name() if callable(self._local_name) else self._local_name
+        return _short(value, MAX_NAME_LENGTH) or "this PC"
+
     # ── inputs ──
+    def on_offer_sent(self, identity, name, version):
+        """This PC sent its offer: a receiver that stays silent is older and
+        declined it without a reason (shown after ``answer_timeout``)."""
+        with self._lock:
+            entry = self._entry(identity, name)
+            entry["offered_at"] = self._clock()
+            entry["answered"] = False
+            if _canonical(version):
+                entry["target_version"] = version
+            if entry["phase"] is None:
+                self._set(entry, PEER_OLDER)
+        self._changed()
+
+    def install_requested(self, identity):
+        """The button "Install update on <PC> now" was clicked here."""
+        with self._lock:
+            entry = self._peers.get(identity)
+            if entry is None:
+                return False
+            entry["requested_at"] = self._clock()
+            name = entry.get("name") or identity
+            target = entry.get("target_version")
+        self._log("INFO", f"asked {name} to install FlowShift {target} now")
+        self._changed()
+        return True
+
     def on_link(self, identity, name, remote_version, mode=LINK_FULL):
         """A hello arrived: compare the versions right away (not at the edge)."""
         back = None
@@ -1482,6 +1737,13 @@ class PeerUpdateMonitor:
             was_connected = bool(entry and entry["connected"])
             entry = self._entry(identity, name)
             entry["connected"] = True
+            if not was_connected:
+                # A new link brings a new offer and a new answer.
+                entry.pop("offered_at", None)
+                entry.pop("answered", None)
+                entry.pop("requested_at", None)
+            if previous in {PEER_DECLINED, PEER_NO_ANSWER}:
+                previous = PEER_OLDER
             entry["remote_version"] = remote_version if _canonical(remote_version) else None
             entry["link_mode"] = mode
             target = entry.get("target_version") or self._local
@@ -1552,14 +1814,39 @@ class PeerUpdateMonitor:
         if status is None:
             self._log("WARN", f"malformed status from {name or identity} ignored")
             return None
-        started = back = failed = None
+        started = back = failed = declined = None
         with self._lock:
             tracked = identity in self._peers
             entry = self._entry(identity, name)
+            entry["answered"] = True
+            entry["trusts_sender"] = status["trusts_sender"]
             entry["remote_version"] = status["installed_version"]
             if status["version"]:
                 entry["target_version"] = status["version"]
             state = status["state"]
+            if status.get("declined"):
+                if status["declined"]["code"] == DECLINE_NOT_NEWER:
+                    # The other PC is not older (any more): nothing to show.
+                    self._peers.pop(identity, None)
+                    phase = None
+                else:
+                    if entry["phase"] != PEER_DECLINED or entry.get("declined") != status["declined"]:
+                        declined = dict(entry, declined=status["declined"])
+                    self._set(entry, PEER_DECLINED, declined=status["declined"])
+                    entry.pop("requested_at", None)
+                    phase = PEER_DECLINED
+            else:
+                phase = None
+        if status.get("declined"):
+            if declined is not None:
+                text = describe(declined, self._local_label())
+                self._log("INFO", f"{declined['name']}: {text}")
+                if declined["declined"]["code"] != DECLINE_BUSY:
+                    self._tell(f"{declined['name']}: update not taken", text)
+            self._changed()
+            return phase
+        with self._lock:
+            entry = self._entry(identity, name)
             phase = _RECEIVER_PHASES.get(state)
             if state in {IDLE, AVAILABLE} and status.get("last_failure") and status["paused"]:
                 phase = PEER_FAILED
@@ -1622,15 +1909,29 @@ class PeerUpdateMonitor:
                 entry = dict(live)
         if entry["phase"] is None:
             return None
+        if (entry["phase"] == PEER_OLDER and entry["connected"] and entry.get("offered_at") is not None
+                and not entry.get("answered")
+                and self._clock() - entry["offered_at"] >= self._answer_timeout):
+            entry["phase"] = PEER_NO_ANSWER
+        remote_install = bool(entry.get("trusts_sender") and entry["connected"]
+                              and entry["phase"] in REMOTE_INSTALL_PHASES
+                              and should_offer(self._local, entry.get("remote_version")))
+        requested = entry.get("requested_at")
         return {
             "phase": entry["phase"],
-            "text": describe(entry),
+            "text": describe(entry, self._local_label()),
             "remote_version": entry.get("remote_version"),
             "target_version": entry.get("target_version"),
             "percent": entry.get("percent"),
             "wait_reason": entry.get("wait_reason"),
             "error": entry.get("error"),
             "paused": bool(entry.get("paused")),
+            "declined": dict(entry["declined"]) if entry.get("declined") else None,
+            # "Install update on <PC> now": the other PC allowed it once.
+            "remote_install": remote_install,
+            "trusts_sender": bool(entry.get("trusts_sender")),
+            "install_requested_at": (_dt.datetime.fromtimestamp(requested, _dt.timezone.utc)
+                                     .strftime("%Y-%m-%dT%H:%M:%SZ") if requested else None),
             "connected": entry["connected"],
             "since": _dt.datetime.fromtimestamp(entry["since"], _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
@@ -1658,8 +1959,39 @@ class PeerUpdateMonitor:
         return None
 
 
-def describe(entry):
-    """One plain line for the Dashboard."""
+def _declined_text(entry, this):
+    declined = entry.get("declined") or {}
+    code = declined.get("code")
+    remote = entry.get("remote_version") or "?"
+    target = entry.get("target_version") or "?"
+    name = entry.get("name") or "the other PC"
+    if code == DECLINE_NOT_PAIRED:
+        if declined.get("pairing") == PAIRING_ADDRESS_ENTRY:
+            return (f"{name} did not take update {target}: it knows {this} only by its address and has not "
+                    f"confirmed the device ID yet. It does so by itself when it connects to {this}; "
+                    f"if it stays, click Ping at {this} on the Peers page of {name}.")
+        return (f"{name} did not take update {target}: {this} is not in its device list. On {name} open "
+                f"Peers and click Add at \"{this} wants to connect\" (or Scan Network).")
+    if code == DECLINE_DEVELOPMENT:
+        return (f"{name} did not take update {target}: it takes no development versions. On {name} under "
+                f"Software Update click \"Always accept updates from {this}\" once (or tick "
+                "\"Also accept development versions\").")
+    if code == DECLINE_NOT_TRUSTED:
+        return (f"{name} has not allowed updates from {this} yet: on {name} under Software Update click "
+                f"\"Always accept updates from {this}\" once; then the button here installs it.")
+    if code == DECLINE_NO_OFFER:
+        return f"{name} has no offer of {target} right now; it gets one at the next connection"
+    if code == DECLINE_BUSY:
+        return f"{name} is busy with another update; this one is offered again later"
+    if code == "development_checkout":
+        return f"{name} runs FlowShift from a development checkout and takes no updates"
+    if code == "lower_than_known":
+        return f"{name} already has a newer offer than {target}"
+    return f"{name} did not take update {target} ({code or 'no reason given'}); runs {remote}"
+
+
+def describe(entry, this="this PC"):
+    """One plain line for the Dashboard; ``this`` names this PC in the hints."""
     phase = entry.get("phase")
     remote = entry.get("remote_version") or "?"
     target = entry.get("target_version") or "?"
@@ -1667,9 +1999,19 @@ def describe(entry):
     error = (entry.get("error") or {}).get("message") or "no reason given"
     if phase == PEER_OLDER:
         return f"Older version {remote}"
+    if phase == PEER_DECLINED:
+        return _declined_text(entry, this)
+    if phase == PEER_NO_ANSWER:
+        return (f"Update {target} offered; no answer from {name}: FlowShift {remote} there does not say "
+                f"why. Most likely {name} does not have {this} with its device ID in its list, takes no "
+                "development versions, or waits for a click there (Software Update). Update it once by "
+                "hand (USB package); from then on it answers every offer.")
     if phase == PEER_OFFERED:
+        if entry.get("trusts_sender"):
+            return f"Older version {remote}; update {target} offered, {name} allows installing it from here"
         if entry.get("policy") == POLICY_NOTIFY:
-            return f"Older version {remote}; update {target} offered, waits for a click on {name}"
+            return (f"Older version {remote}; update {target} offered, waits for a click on {name} "
+                    f"(or \"Always accept updates from {this}\" there once, then it installs from here)")
         return f"Older version {remote}; update {target} offered"
     if phase == PEER_TRANSFERRING:
         percent = entry.get("percent")
@@ -1677,6 +2019,8 @@ def describe(entry):
     if phase == PEER_INTERRUPTED:
         return "Transfer interrupted; continues when connected again"
     if phase == PEER_READY:
+        if entry.get("trusts_sender"):
+            return f"Update {target} transferred to {name}; ready to install from here"
         return f"Update {target} transferred; waits for Install on {name}"
     if phase == PEER_WAITING:
         if entry.get("wait_reason") in _CONTROLLED_REASONS:

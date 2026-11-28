@@ -1,11 +1,13 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import Dashboard, { EdgeSwitchNotice, HotkeyValidity, WebGuiNotice, edgeRejectionText, previewCardText } from './Dashboard.jsx'
+import * as api from '../api.js'
 
 vi.mock('../api.js', () => ({
   getPeers: vi.fn(() => Promise.resolve({ peers: [] })),
   getHotkeys: vi.fn(() => Promise.resolve({ hotkeys: [] })),
   toggleForwarding: vi.fn(),
+  requestPeerInstall: vi.fn(),
 }))
 
 const outdated = {
@@ -143,6 +145,27 @@ describe('Update of a connected PC', () => {
     rerender(<Dashboard status={{ device_name: 'PC 1', peers: [peer({ phase: 'updated', text: 'Connected again, version 0.7.1-dev.3', since: old })] }} onRefresh={() => {}} />)
     expect(screen.getByTestId('peer-update-state')).toHaveTextContent('Connected again, version 0.7.1-dev.3')
     expect(screen.queryByTestId('peer-update-notice')).toBeNull()
+  })
+
+  it('shows why the other PC declined and offers no install button without its permission', () => {
+    render(<Dashboard status={{ device_name: 'PC 1', peers: [peer({ phase: 'declined', remote_install: false, text: 'PC 2 did not take update 0.7.8-dev.3: it takes no development versions.', since: new Date().toISOString() })] }} onRefresh={() => {}} />)
+    const state = screen.getByTestId('peer-update-state')
+    expect(state).toHaveAttribute('data-phase', 'declined')
+    expect(state).toHaveTextContent('takes no development versions')
+    expect(screen.queryByTestId('peer-remote-install')).toBeNull()
+  })
+
+  it('installs on the other PC with one button once it allowed it (Viktor 28.11.)', async () => {
+    api.requestPeerInstall.mockResolvedValue({ ok: true, status: 'requested' })
+    const refresh = vi.fn(() => Promise.resolve())
+    render(<Dashboard status={{ device_name: 'PC 1', peers: [peer({ phase: 'ready', remote_install: true, target_version: '0.7.8-dev.3', text: 'Update 0.7.8-dev.3 transferred to PC 2; ready to install from here', since: new Date().toISOString() })] }} onRefresh={refresh} />)
+    const button = screen.getByTestId('peer-remote-install')
+    expect(button).toHaveTextContent('Install update on PC 2 now')
+    expect(button.querySelector('[data-icon="install"]')).not.toBeNull()
+    fireEvent.click(button)
+    await waitFor(() => expect(api.requestPeerInstall).toHaveBeenCalledWith('device:cc33dd44'))
+    expect(await screen.findByTestId('peer-remote-install-message')).toHaveTextContent('Asked PC 2 to install FlowShift 0.7.8-dev.3')
+    expect(refresh).toHaveBeenCalled()
   })
 })
 

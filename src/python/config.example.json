@@ -10,7 +10,8 @@
     "policy": "notify",
     "from_peers": {
       "policy": "notify",
-      "allow_development": false
+      "allow_development": false,
+      "trusted_devices": []
     }
   },
   "remote_preview": {
