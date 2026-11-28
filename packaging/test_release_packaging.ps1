@@ -85,6 +85,7 @@ try {
         'src\python\peer_update.py',
         'src\python\peer_discovery.py',
         'src\python\peer_reach.py',
+        'src\python\firewall_rules.py',
         'src\python\preview_capture.py',
         'src\python\preview_stream.py',
         'src\python\preview_window.py',

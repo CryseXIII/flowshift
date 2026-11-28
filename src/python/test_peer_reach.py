@@ -148,11 +148,21 @@ def _import_tray():
 
 
 class _FakeSocket:
-    """``socket.socket`` stand-in: the LAN address times out, the others connect."""
+    """``socket.socket`` stand-in: the LAN address times out, the others connect.
+
+    With ``good_bind`` set the LAN address answers only a connection bound to
+    that own address (the WLAN one; over WireGuard the answer gets lost).
+    """
     attempts = []
+    binds = []
+    good_bind = None
 
     def __init__(self, *_args):
         self.closed = False
+        self.bound = ""
+
+    def bind(self, address):
+        self.bound = address[0]
 
     def settimeout(self, _value):
         pass
@@ -162,7 +172,8 @@ class _FakeSocket:
 
     def connect(self, address):
         _FakeSocket.attempts.append(address)
-        if address[0] == BETTINA_LAN:
+        _FakeSocket.binds.append(self.bound)
+        if address[0] == BETTINA_LAN and not (self.good_bind and self.bound == self.good_bind):
             raise socket.timeout("timed out")
 
     def close(self):
@@ -201,6 +212,10 @@ class TrayConnectorTests(unittest.TestCase):
             self.stop.set()
 
         _FakeSocket.attempts = []
+        _FakeSocket.binds = []
+        _FakeSocket.good_bind = None
+        self.adapters = []
+        self.addCleanup(tray._source_hints.clear)
         fake_socket_module = mock.MagicMock(wraps=socket)
         fake_socket_module.socket = _FakeSocket
         for target, value in (("CONFIG_FILE", os.path.join(self.tmp.name, "config.json")),
@@ -209,6 +224,7 @@ class TrayConnectorTests(unittest.TestCase):
                               ("_set_tcp_nodelay", lambda s: None),
                               ("_tailscale_status_cached", lambda: tailscale_status()),
                               ("_peer_reach", pr.ReachTracker()),
+                              ("get_local_ipv4_networks", lambda: list(self.adapters)),
                               ("socket", fake_socket_module)):
             patcher = mock.patch.object(tray, target, value)
             patcher.start()
@@ -234,6 +250,77 @@ class TrayConnectorTests(unittest.TestCase):
         snap = tray.peer_reach_snapshot(token)
         self.assertEqual(snap["last_ok"]["host"], BETTINA_TS)
         self.assertEqual(snap["text"], "")
+
+    def test_two_adapters_into_the_same_network_connect_from_the_one_that_works(self):
+        # BOOK-Viktor 28.11.: WLAN 192.168.8.127/24 and WireGuard 192.168.8.201/24;
+        # Windows chose WireGuard, the answer of the laptop never came back.
+        tray = self.tray
+        self.adapters = [{"name": "WireGuard Tunnel", "address": "192.168.8.201", "prefix": 24},
+                         {"name": "WLAN", "address": "192.168.8.127", "prefix": 24}]
+        _FakeSocket.good_bind = "192.168.8.127"
+        tray.connect_one("device:98194f67", self.stop)
+        self.assertEqual(_FakeSocket.attempts, [(BETTINA_LAN, 45781)])
+        self.assertEqual(_FakeSocket.binds, ["192.168.8.127"])  # WLAN before the VPN adapter
+        self.assertEqual(self.handled[0]["addr"], (BETTINA_LAN, 45781))
+        texts = [msg for level, msg in self.logs if level == "INFO"]
+        self.assertTrue(any("connected via 192.168.8.18:45781 (LAN) from 192.168.8.127" in t for t in texts))
+        self.assertEqual(tray._source_hints.get(BETTINA_LAN), "192.168.8.127")
+
+    def test_search_answer_way_is_tried_first_and_blocked_text_names_the_firewall(self):
+        tray = self.tray
+        import peer_discovery as pd
+        answers = pd.ScanAnswers()
+        answers.note([{"host": BETTINA_LAN, "port": 45781, "name": "LAPTOP-K85O4NIN",
+                       "device_id": "98194f67", "local_address": "192.168.8.201",
+                       "version": "", "variant": ""}])
+        patcher = mock.patch.object(pd, "SCAN_ANSWERS", answers)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.adapters = [{"name": "WLAN", "address": "192.168.8.127", "prefix": 24},
+                         {"name": "WireGuard Tunnel", "address": "192.168.8.201", "prefix": 24}]
+        tray.connect_one("device:98194f67", self.stop)
+        # The search answer came in on 192.168.8.201: that way first, then the WLAN.
+        self.assertEqual(_FakeSocket.binds[:2], ["192.168.8.201", "192.168.8.127"])
+        # Nothing answered over the LAN (firewall), Tailscale connected in the end.
+        self.assertEqual(self.handled[0]["addr"], (BETTINA_TS, 45781))
+
+    def test_reach_text_says_blocked_when_the_search_answered(self):
+        tray = self.tray
+        import peer_discovery as pd
+        answers = pd.ScanAnswers()
+        answers.note([{"host": BETTINA_LAN, "port": 45781, "name": "LAPTOP-K85O4NIN",
+                       "device_id": "98194f67", "version": "", "variant": ""}])
+        patcher = mock.patch.object(pd, "SCAN_ANSWERS", answers)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        token = "device:98194f67"
+        tray._peer_reach.round_failed(token, "Laptop-Bettina", [])
+        tracker = tray._peer_reach
+        tracker.attempt_failed(token, "Laptop-Bettina", {"host": BETTINA_LAN, "port": 45781}, socket.timeout())
+        tracker.round_failed(token, "Laptop-Bettina", [{"host": BETTINA_LAN, "port": 45781, "via": "lan"}])
+        snap = tray.peer_reach_snapshot(token)
+        self.assertTrue(snap["blocked"])
+        self.assertIn("answered the network search", snap["text"])
+        self.assertIn("Windows Firewall on Laptop-Bettina most likely blocks it", snap["text"])
+        self.assertIn("unknown FlowShift version", snap["text"])
+        self.assertNotIn("the PC is off", snap["text"])
+
+    def test_install_variant_for_the_search_answer(self):
+        tray = self.tray
+        from pathlib import Path
+        state = Path(self.tmp.name) / "install_state.json"
+        state.write_text("﻿" + '{"install_source": "usb"}', encoding="utf-8")
+        for dev, expected in ((False, "usb"), (True, "source")):
+            tray._install_variant_cache.clear()
+            with mock.patch.object(tray, "is_development_mode", lambda _root, d=dev: d), \
+                    mock.patch.object(tray, "_resolve_update_data_dir", lambda: Path(self.tmp.name)):
+                self.assertEqual(tray.install_variant(), expected)
+        state.write_text('{"versions": {}}', encoding="utf-8")
+        tray._install_variant_cache.clear()
+        with mock.patch.object(tray, "is_development_mode", lambda _root: False), \
+                mock.patch.object(tray, "_resolve_update_data_dir", lambda: Path(self.tmp.name)):
+            self.assertEqual(tray.install_variant(), "installed")
+        tray._install_variant_cache.clear()
 
     def test_next_round_starts_with_the_address_that_worked(self):
         tray = self.tray

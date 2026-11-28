@@ -759,6 +759,17 @@ def _this_pc(istate):
     return info
 
 
+def _firewall_state():
+    """Last firewall check of this PC (``firewall_rules.FirewallCheck``), None without one."""
+    checker = _r("firewall_check")
+    if checker is None:
+        return None
+    try:
+        return checker.state()
+    except Exception:
+        return None
+
+
 def _add_peer_to_config(peer):
     """Append ``peer`` to the configured peers; ``(peer, None)`` or ``(None, (error, status))``."""
     istate = _r("istate")
@@ -1092,7 +1103,11 @@ def make_api_handler():
                     configured = (istate.config.get("peers") or []) if istate else []
                     self._json({"ok": True, "peers": _normalize_runtime_peers(istate) if istate else [],
                                 "pair_requests": requests.pending(configured) if requests is not None else [],
-                                "this_pc": _this_pc(istate)})
+                                "this_pc": _this_pc(istate),
+                                "firewall": _firewall_state()})
+
+                elif path == "/api/firewall":
+                    self._json(_firewall_state() or {"checked": False, "supported": False})
 
                 elif path == "/api/clipboard/profiles":
                     istate = _r("istate")
@@ -1754,6 +1769,12 @@ def make_api_handler():
                     peer = {"name": name, "host": host, "port": port}
                     if body.get("device_id"):
                         peer["device_id"] = body["device_id"]
+                        configured = (_r("istate").config.get("peers") or []) if _r("istate") else []
+                        twin = pdisc.mark_known([{"device_id": body["device_id"]}], configured)[0]
+                        if twin.get("known"):
+                            # A scan row of a PC that is in the list already.
+                            self._error(f"already added as {twin.get('known_as') or host}", 409)
+                            return
                     added, failure = _add_peer_to_config(peer)
                     if failure:
                         self._error(*failure)
@@ -1856,6 +1877,10 @@ def make_api_handler():
                         _last_tailscale_self.update(summary["tailscale"]["self"])
                     searched = []
                     found = _scan_broadcast(port, timeout, local_device_id, targets, searched=searched)
+                    # PCs that are in the list already are marked, not offered again.
+                    configured = (_r("istate").config.get("peers") or []) if _r("istate") else []
+                    pdisc.mark_known(found, configured)
+                    pdisc.SCAN_ANSWERS.note(found)
                     for level, line in pdisc.scan_log_lines(found, summary, searched, port):
                         _log(level, line)
                     self._json({"peers": found, "searched": summary,
@@ -1863,6 +1888,25 @@ def make_api_handler():
                                 "this_pc": _this_pc(_r("istate")),
                                 "adapters": searched,
                                 "adapters_text": lan_scan.summary(searched)})
+
+                elif path in {"/api/firewall/check", "/api/firewall/repair"}:
+                    # Peers page: is port 45781 open here; "Set up firewall"
+                    # adds the rules through the Windows administrator prompt.
+                    checker = _r("firewall_check")
+                    if checker is None:
+                        self._error("firewall check not available", 503)
+                        return
+                    if path == "/api/firewall/repair":
+                        _log("INFO", "firewall: 'Set up firewall' clicked in the WebGUI")
+                        state = checker.repair()
+                        repair = state.get("repair") or {}
+                        _log("INFO" if repair.get("status") == "done" else "WARN",
+                             f"firewall setup {repair.get('status', '?')}: {repair.get('message', '')}")
+                    else:
+                        state = checker.check()
+                    _log("INFO" if state.get("ok") else "WARN", f"firewall check: {state.get('text', '')}")
+                    publish_event({"type": "status_update"})
+                    self._json(state)
 
                 elif path == "/api/auto-start":
                     body = self._read_body()
@@ -1962,8 +2006,12 @@ def make_api_handler():
                             self._error(str(e))
                             return
                         host, port = target or (None, None)
+                        answered = getattr(e, "ping_answered", None)
+                        if answered is None and host:
+                            answered = pdisc.SCAN_ANSWERS.lookup(host=host)
                         self._json({"error": f"ping failed: {e}",
-                                    "message": pdisc.ping_failure_hint(e, host, port)}, 502)
+                                    "message": pdisc.ping_failure_hint(e, host, port, answered),
+                                    "search_answered": bool(answered)}, 502)
 
                 elif path == "/api/diagnostics":
                     istate = _r("istate")

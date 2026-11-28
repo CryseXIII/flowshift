@@ -13,10 +13,19 @@ The reply to a random source port can be dropped by the Windows Firewall
 the source port and also to that port. The installer allows UDP 45781
 inbound for all profiles, and the discovery listener of this PC hands such
 replies to :data:`INBOX` while a scan runs.
+
+Since ``0.7.8-dev.1`` the reply also names the FlowShift ``version`` and
+``variant`` (``installed``, ``usb`` or ``source``) of the answering PC, so the
+list shows what runs there without a connection; older PCs send neither
+(``""``, shown as unknown). Each found PC carries ``local_address``: the
+address of this PC whose socket got the answer, so the connection can take
+the same way when two adapters lead into the same network (WLAN and
+WireGuard with the same /24 on BOOK-Viktor, 28.11.).
 """
 
 import ipaddress
 import json
+import re
 import socket
 import threading
 import time
@@ -94,6 +103,21 @@ def parse_netipaddress(text):
     return adapter_networks([d for d in data if isinstance(d, dict)])
 
 
+VARIANTS = ("installed", "usb", "source")
+_VERSION = re.compile(r"^[0-9A-Za-z.+-]{1,40}$")
+
+
+def clean_version(value):
+    """The announced FlowShift version, or ``""`` (older PC, odd value)."""
+    text = str(value or "").strip() if isinstance(value, str) else ""
+    return text if _VERSION.match(text) else ""
+
+
+def clean_variant(value):
+    text = str(value or "").strip().lower() if isinstance(value, str) else ""
+    return text if text in VARIANTS else ""
+
+
 def build_request(reply_port):
     return json.dumps({"type": "discover", "reply_port": int(reply_port)}).encode("utf-8")
 
@@ -169,9 +193,12 @@ def scan(port, adapters, timeout=DEFAULT_TIMEOUT, local_device_id="",
     because broadcasts do not pass a VPN tunnel.
 
     Returns ``(found, searched)``: ``found`` are ``{name, host, port,
-    device_id, adapter, via}`` (each PC once, own device skipped, ``via``
-    ``broadcast`` or the way of the asked address), ``searched`` lists
-    every adapter with its broadcast address and ``status``.
+    device_id, adapter, via, local_address, version, variant}`` (each PC
+    once, own device skipped, ``via`` ``broadcast`` when an adapter socket
+    got the answer, else the way of the asked address; ``local_address`` the
+    address of that adapter, ``""`` when the direct socket or the FlowShift
+    port got it), ``searched`` lists every adapter with its broadcast address
+    and ``status``.
     """
     inbox = INBOX if inbox is None else inbox
     msg = build_request(port)
@@ -197,7 +224,7 @@ def scan(port, adapters, timeout=DEFAULT_TIMEOUT, local_device_id="",
                 except Exception:
                     pass
             if sent:
-                sockets.append((sock, {"label": "direct"}))
+                sockets.append((sock, {"label": "direct", "direct": True}))
             else:
                 sock.close()
     for adapter in adapters_or_default(adapters):
@@ -231,27 +258,43 @@ def scan(port, adapters, timeout=DEFAULT_TIMEOUT, local_device_id="",
             sock.close()
 
     found = []
-    seen = set()
+    seen = {}
 
-    def take(reply, addr, via):
+    def take(reply, addr, label, row=None):
+        """``row`` is the adapter row whose socket got the reply (None: direct or inbox)."""
         if not isinstance(reply, dict) or reply.get("type") != "discover_reply":
             return
         remote_id = str(reply.get("device_id", "") or "").strip().lower()
         if remote_id and local_id and remote_id == local_id:
             return
+        on_adapter = bool(row) and not row.get("direct") and bool(row.get("address"))
+        local_address = row["address"] if on_adapter and row["address"] != "0.0.0.0" else ""
         key = remote_id or addr[0]
         if key in seen:
+            entry = seen[key]
+            if local_address and not entry["local_address"] and entry["host"] == addr[0]:
+                # The same PC also answered on an adapter socket: that is the
+                # way the connection should take (lan_scan docstring).
+                entry.update(local_address=local_address, adapter=label, via="broadcast")
             return
-        seen.add(key)
         reply_port = reply.get("port", port)
-        found.append({
+        if on_adapter:
+            via = "broadcast"
+        else:
+            via = via_by_host.get(addr[0], "vpn" if row and row.get("direct") else "broadcast")
+        entry = {
             "name": reply.get("display_name", ""),
             "host": addr[0],
             "port": reply_port if isinstance(reply_port, int) else port,
             "device_id": remote_id,
-            "adapter": via,
-            "via": via_by_host.get(addr[0], "broadcast"),
-        })
+            "adapter": label,
+            "via": via,
+            "local_address": local_address,
+            "version": clean_version(reply.get("version")),
+            "variant": clean_variant(reply.get("variant")),
+        }
+        seen[key] = entry
+        found.append(entry)
 
     box = inbox.open()
     try:
@@ -268,7 +311,7 @@ def scan(port, adapters, timeout=DEFAULT_TIMEOUT, local_device_id="",
                         # ConnectionResetError on the next receive.
                         break
                     try:
-                        take(json.loads(data.decode("utf-8")), addr, row["label"])
+                        take(json.loads(data.decode("utf-8")), addr, row["label"], row)
                     except (ValueError, UnicodeDecodeError):
                         continue
             while box:

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import errno
 import ipaddress
+import re
 import socket
 import threading
 import time
@@ -217,6 +218,74 @@ def candidate_addresses(peer, tailscale_status=None):
     return out
 
 
+# ── Own address to connect from ─────────────────────────────────────
+_VPN_ADAPTER = re.compile(r"wireguard|wintun|tailscale|zerotier|openvpn|vpn|tap-windows|nordlynx|\bwg", re.I)
+
+
+def _adapter_holds(adapter, ip):
+    try:
+        own = ipaddress.IPv4Address(str(adapter.get("address") or "").strip())
+        prefix = int(adapter.get("prefix") or 0)
+    except (ipaddress.AddressValueError, TypeError, ValueError):
+        return None
+    if own == ip or own.is_loopback or own.is_unspecified:
+        return None
+    if 0 < prefix <= 30:
+        inside = ip in ipaddress.IPv4Network(f"{own}/{prefix}", strict=False)
+    else:
+        # /31, /32 (many WireGuard setups): the route over it is not known
+        # here; an own address in the same /24 counts.
+        inside = ip in ipaddress.IPv4Network(f"{own}/24", strict=False)
+    return str(own) if inside else None
+
+
+def source_addresses(host, adapters, preferred=""):
+    """Own addresses to connect to ``host`` from, in order; ``[""]`` = Windows chooses.
+
+    BOOK-Viktor (28.11.) was in the home WLAN (192.168.8.127/24) and over
+    WireGuard in the same network (192.168.8.201/24). The search reply came
+    over the WLAN, but Windows sent the TCP connection out over WireGuard
+    (lower metric), the other PC answered into the LAN and the answer never
+    came back: every connect timed out. With two or more own adapters in the
+    network of ``host`` the connection is therefore bound to each of them in
+    turn: ``preferred`` first (the address the search reply came in on, or
+    the one that worked last), then the non-VPN adapters, then the VPN ones.
+    """
+    try:
+        ip = ipaddress.IPv4Address(_clean_host(host))
+    except (ipaddress.AddressValueError, ValueError):
+        return [""]
+    matches = []
+    for adapter in adapters or ():
+        if not isinstance(adapter, dict):
+            continue
+        own = _adapter_holds(adapter, ip)
+        if own and own not in [m[0] for m in matches]:
+            vpn = bool(adapter.get("vpn")) or bool(_VPN_ADAPTER.search(str(adapter.get("name") or "")))
+            matches.append((own, vpn))
+    if len(matches) < 2:
+        return [""]
+    ordered = [m[0] for m in matches if not m[1]] + [m[0] for m in matches if m[1]]
+    preferred = str(preferred or "").strip()
+    if preferred in ordered:
+        ordered.remove(preferred)
+        ordered.insert(0, preferred)
+    return ordered
+
+
+def with_sources(rows, adapters, hints=None):
+    """Each candidate row once per own address to bind (``row["bind"]``, ``""`` = none)."""
+    hints = hints if isinstance(hints, dict) else {}
+    out = []
+    for row in rows:
+        for bind in source_addresses(row["host"], adapters, hints.get(row["host"].lower(), "")):
+            item = dict(row)
+            if bind:
+                item["bind"] = bind
+            out.append(item)
+    return out
+
+
 # ── Failure reasons ─────────────────────────────────────────────────
 REASON_TIMEOUT = "timeout"
 REASON_REFUSED = "refused"
@@ -263,7 +332,14 @@ def reason_text(code):
 
 
 def _address_label(row):
-    return f"{row['host']}:{row['port']} ({via_label(row.get('via'))})"
+    text = f"{row['host']}:{row['port']} ({via_label(row.get('via'))})"
+    if row.get("bind"):
+        text += f" from {row['bind']}"
+    return text
+
+
+def _row_key(row):
+    return (row["host"].lower(), row["port"], row.get("bind") or "")
 
 
 def _clock_text(at):
@@ -297,7 +373,7 @@ class ReachTracker:
         lines = []
         with self._lock:
             entry = self._entry(token)
-            key = (row["host"].lower(), row["port"])
+            key = _row_key(row)
             streak = entry["streaks"].get(key)
             if streak is None or streak["code"] != code:
                 if streak is not None and streak["unlogged"]:
@@ -335,10 +411,13 @@ class ReachTracker:
             entry["failed_rounds"] += 1
             parts = []
             for row in tried:
-                streak = entry["streaks"].get((row["host"].lower(), row["port"]))
+                streak = entry["streaks"].get(_row_key(row))
                 code = streak["code"] if streak else REASON_ERROR
-                parts.append({"host": row["host"], "port": row["port"], "via": row.get("via"),
-                              "reason": code})
+                part = {"host": row["host"], "port": row["port"], "via": row.get("via"),
+                        "reason": code}
+                if row.get("bind"):
+                    part["bind"] = row["bind"]
+                parts.append(part)
             entry["failure"] = {"at": now, "tried": parts, "text": failure_sentence(parts)}
         return []
 
@@ -351,6 +430,8 @@ class ReachTracker:
             since = entry["failing_since"]
             entry["last_ok"] = {"host": row["host"], "port": row["port"],
                                 "via": row.get("via") or classify_via(row["host"]), "at": now}
+            if row.get("bind"):
+                entry["last_ok"]["bind"] = row["bind"]
             entry["failure"] = None
             entry["failing_since"] = None
             entry["streaks"] = {}
@@ -403,8 +484,11 @@ def failure_sentence(tried):
         return "no address known for this PC."
     by_reason = {}
     for row in tried:
+        label = via_label(row.get("via"))
+        if row.get("bind"):
+            label += f", from {row['bind']}"
         by_reason.setdefault(row.get("reason") or REASON_ERROR, []).append(
-            f"{row['host']} ({via_label(row.get('via'))})")
+            f"{row['host']} ({label})")
     parts = []
     for code, hosts in by_reason.items():
         joined = hosts[0] if len(hosts) == 1 else ", ".join(hosts[:-1]) + " and " + hosts[-1]

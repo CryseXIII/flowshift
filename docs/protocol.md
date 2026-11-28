@@ -632,11 +632,51 @@ also to `reply_port` on the same host, which the firewall rule for UDP
 45781 lets in; the discovery listener hands it to the running scan):
 ```json
 { "type": "discover_reply", "device_id": "b5c6d7e8", "display_name": "Surface-Viktor",
-  "port": 45781, "screen": { ... } }
+  "port": 45781, "screen": { ... }, "version": "0.7.8-dev.1", "variant": "usb" }
 ```
-`/api/peers/scan` returns `peers` (with `adapter`), `adapters` (per adapter
+`version` and `variant` (`installed`, `usb` = last install or update from a
+USB package, `source` = not the official install folder) exist since
+`0.7.8-dev.1`; older PCs send neither, the scan reports `""` and the Peers
+page shows "unknown (older version)". Odd values are dropped
+(`lan_scan.clean_version` / `clean_variant`).
+
+`/api/peers/scan` returns `peers` (with `adapter`, `via`, `local_address`,
+`version`, `variant`, `known`, `known_as`), `adapters` (per adapter
 `name`, `address`, `prefix`, `broadcast`, `mask_known`, `status` `sent`,
-`point_to_point` or `failed`) and `adapters_text`.
+`point_to_point` or `failed`) and `adapters_text`. `via` is `broadcast` when
+an adapter socket got the answer (then `local_address` is that adapter's own
+address), else the way of the asked address. `known` marks PCs that are in
+the list already (by device ID or address, `known_as` is their name); the
+Peers page shows "Already added" for them instead of Add, and
+`/api/peers/add` refuses a device ID that is in the list already (409).
+Every scan notes its answers for six hours (`peer_discovery.SCAN_ANSWERS`):
+a ping or connection to such a PC that gets no answer says "answered the
+network search, but does not accept the connection on TCP port 45781:
+Windows Firewall on that PC most likely blocks it" instead of "the PC is
+off" (ping `message`, `search_answered`; Peers page connection column,
+status `peers[].reach.blocked`).
+
+Two own adapters into the same network (BOOK-Viktor 28.11.: WLAN
+192.168.8.127/24 and WireGuard 192.168.8.201/24): the connector and the ping
+bind the TCP socket to each own address of that network in turn
+(`peer_reach.source_addresses`): first the one the search answer came in on
+or the one that worked last, then non-VPN adapters, then VPN ones. Before,
+Windows picked the route (often WireGuard), the other PC answered into the
+LAN and every connect timed out although the UDP search worked. Log lines
+name the own address (`connect to 192.168.8.18:45781 (LAN) from
+192.168.8.127 failed ...`).
+
+Windows Firewall of this PC (`firewall_rules`, since `0.7.8-dev.1`): five
+seconds after start the runtime reads the inbound rules (no admin rights)
+and logs whether TCP and UDP 45781 are open in the Domain, Private and Public
+profile and whether a block rule for FlowShift's Python wins.
+`GET /api/firewall` (also `firewall` in `GET /api/peers`) gives the state,
+`POST /api/firewall/check` checks again, `POST /api/firewall/repair` adds
+`FlowShift (TCP)` and `FlowShift (UDP)` for all profiles (the same rules as
+the installer) and switches off (does not delete) block rules for
+FlowShift's Python; the runtime runs that through the Windows administrator
+prompt when it is not elevated (`repair.status` `done`, `cancelled`,
+`failed`).
 
 A peer typed in by address has the identity `endpoint:<host>:<port>` until
 it answers a ping or a link hello; then its `device_id`, `screen` and name

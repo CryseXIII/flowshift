@@ -200,7 +200,8 @@ class UnicastScanTests(unittest.TestCase):
                                          {"host": "127.0.0.1", "via": "vpn"}])
         self.assertEqual(found, [{"name": "pc2", "host": "127.0.0.1", "port": 45781,
                                   "device_id": "bbbb2222", "adapter": "direct",
-                                  "via": "tailscale"}])
+                                  "via": "tailscale", "local_address": "",
+                                  "version": "", "variant": ""}])
         # Asked once, with the request of the broadcast scan.
         self.assertEqual(self.received, [{"type": "discover", "reply_port": self.port}])
 
