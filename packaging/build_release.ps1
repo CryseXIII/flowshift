@@ -151,6 +151,7 @@ $pythonFiles = @(
     'platform_capabilities.py',
     'peer_discovery.py',
     'peer_reach.py',
+    'peer_route.py',
     'firewall_rules.py',
     'peer_update.py',
     'preview_capture.py',

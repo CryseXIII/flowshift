@@ -56,6 +56,7 @@ import peer_update
 import peer_discovery
 import peer_discovery as pdisc
 import peer_reach
+import peer_route
 import preview_capture
 import preview_stream as pstream
 import preview_window
@@ -2403,13 +2404,10 @@ def _clip_open_channel(identity, hello, timeout):
     host, port = endpoint
 
     def _connect(connect_timeout):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(min(10.0, float(connect_timeout)))
-        try:
-            sock.connect((host, port))
-        except BaseException:
-            sock.close()
-            raise
+        # Out of the adapter of the running link (peer_route, Viktor 28.11.).
+        peer = find_config_peer_by_token(identity) or {}
+        sock = _dial_peer(peer, host, port, min(10.0, float(connect_timeout)),
+                          first=_link_local_address(identity))[0]
         _set_tcp_nodelay(sock)
         return sock
 
@@ -2720,7 +2718,11 @@ def _open_peer_update_channel(peer, hello):
     endpoint = peer_update.peer_endpoint(peer)
     if endpoint is None:
         raise peer_update.PeerPackageError("no_address", "The device has no address in the device list.")
-    channel = peer_update.open_socket_channel(endpoint, hello)
+    # Same adapter as the link to that PC (or the way that worked last).
+    first = _link_local_address(peer_identity(peer)) if isinstance(peer, dict) else ""
+    channel = peer_update.open_socket_channel(
+        endpoint, hello,
+        connect=lambda ep, timeout: _dial_peer(peer, ep[0], ep[1], timeout, first=first)[0])
     _set_tcp_nodelay(channel._sock)
     return channel
 
@@ -5178,6 +5180,8 @@ def find_config_peer_by_token(token):
 
 
 _peer_reach = peer_reach.ReachTracker()
+# Own address the search answer of each PC came in on (peer_route, Viktor 28.11.).
+_scan_answers = peer_route.ScanAnswers()
 _tailscale_cache = {"at": 0.0, "status": None}
 _tailscale_cache_lock = threading.Lock()
 TAILSCALE_CACHE_SECONDS = 60.0
@@ -5215,36 +5219,22 @@ def _peer_connect_candidates(peer):
             row["entry"] = entry
         return row
 
-    adapters, hints = _connect_source_info()
     rows = peer_reach.candidate_addresses(peer)
-    for row in peer_reach.with_sources(rows, adapters, hints):
+    for row in rows:
         yield tagged(row)
     status = _tailscale_status_cached()
     if status is None:
         return
     known = {(r["host"].lower(), r["port"]) for r in rows}
-    extra = [row for row in peer_reach.candidate_addresses(peer, status)
-             if (row["host"].lower(), row["port"]) not in known]
-    for row in peer_reach.with_sources(extra, adapters, hints):
-        yield tagged(row)
+    for row in peer_reach.candidate_addresses(peer, status):
+        if (row["host"].lower(), row["port"]) not in known:
+            yield tagged(row)
 
 
-# Own address a connection to a host worked from (two adapters into the same
-# network, peer_reach.source_addresses); in memory only.
+# Own address a connection to a host worked from, in memory only; covers
+# peers without a stored ``route`` (typed-in address). _peer_bind_order.
 _source_hints = {}
 _source_hints_lock = threading.Lock()
-
-
-def _connect_source_info():
-    """Own adapters and the preferred own address per host for ``with_sources``."""
-    try:
-        adapters = get_local_ipv4_networks()
-    except Exception:
-        adapters = []
-    hints = {h.lower(): a for h, a in pdisc.SCAN_ANSWERS.hints().items()}
-    with _source_hints_lock:
-        hints.update(_source_hints)
-    return adapters, hints
 
 
 def _note_source_hint(row):
@@ -5268,24 +5258,130 @@ def _open_peer_socket(host, port, timeout, bind=""):
     return s
 
 
+def _route_adapters():
+    """Own IPv4 adapters for choosing the way to a peer (cached by get_local_ipv4_networks)."""
+    try:
+        return peer_route.own_adapters(get_local_ipv4_networks())
+    except Exception:
+        return []
+
+
+def note_scan_answers(found):
+    """The Web API hands every scan result here: own address per found PC."""
+    _scan_answers.note(found)
+
+
+def _peer_scan_answer(peer):
+    """Newest search answer of ``peer``: own store (``answered_on``) or the
+    one of the blocked-connection text (``peer_discovery.SCAN_ANSWERS``)."""
+    if not isinstance(peer, dict):
+        return None
+    hits = [_scan_answers.lookup(peer.get("device_id"), peer.get("host")),
+            pdisc.SCAN_ANSWERS.lookup(host=peer.get("host"), device_id=peer.get("device_id"))]
+    hits = [h for h in hits if h]
+    return max(hits, key=lambda h: h.get("at", 0)) if hits else None
+
+
+def _peer_bind_order(peer, host, adapters, first=""):
+    """Own addresses to dial ``host`` of ``peer`` from (``""`` = Windows chooses).
+
+    ``first`` (the local address of a running link to that PC), then the
+    newer of the way that worked last and the adapter the search answer came
+    in on, then the older one, then the other adapters into that network.
+    Rebuilt for every connection, so a way this PC no longer has is skipped.
+    """
+    way = peer_route.remembered_way(peer) if isinstance(peer, dict) else None
+    answer = _peer_scan_answer(peer)
+    remembered = [way["local_address"]] if way and way["local_address"] else []
+    searched = []
+    if answer:
+        searched = [answer.get("local_address")] + [a.get("address") for a in answer.get("answered_on") or ()]
+    if answer and way and answer.get("at", 0) > way.get("at", 0):
+        preferred = searched + remembered
+    else:
+        preferred = remembered + searched
+    with _source_hints_lock:
+        hint = _source_hints.get(str(host).lower(), "")
+    return peer_route.bind_order(host, adapters, [first] + preferred + [hint])
+
+
+def _peer_connect_ways(peer, adapters):
+    """Every candidate address once per own address to bind it to (``row["bind"]``, ``row["way"]``)."""
+    for row in _peer_connect_candidates(peer):
+        for bind in _peer_bind_order(peer, row["host"], adapters):
+            item = dict(row)
+            if bind:
+                item["bind"] = bind
+                item["way"] = peer_route.adapter_label(bind, adapters)
+            yield item
+
+
+def _dial_peer(peer, host, port, timeout, first=""):
+    """TCP connection to ``host`` over the way of the peer (bound socket), trying each way.
+
+    Used by ping, the update from a connected PC and the clipboard data
+    channel, so they take the same adapter as the link (Viktor 28.11.).
+    Returns ``(sock, bind, tried)``; raises the last error with ``tried``
+    (``{"host", "port", "bind", "way", "reason"}``) on ``exc.peer_tried``.
+    """
+    adapters = _route_adapters()
+    tried = []
+    last = None
+    for bind in _peer_bind_order(peer, host, adapters, first=first):
+        try:
+            sock = _open_peer_socket(host, port, timeout, bind)
+            if bind:
+                _note_source_hint({"host": host, "bind": bind})
+            return sock, bind, tried
+        except Exception as e:
+            last = e
+            tried.append({"host": host, "port": port, "via": peer_reach.classify_via(host),
+                          "bind": bind, "way": peer_route.adapter_label(bind, adapters) if bind else "",
+                          "reason": peer_reach.reason_code(e)})
+    if last is None:
+        last = OSError(f"no way to {host}")
+    try:
+        last.peer_tried = tried
+    except Exception:
+        pass
+    raise last
+
+
+def _link_local_address(identity):
+    """Own address of the running link to ``identity`` (``""`` without a link)."""
+    try:
+        slot = _slot_for_send(find_link_by_identity(identity))
+        conn = slot.get("conn") if isinstance(slot, dict) else None
+        address = conn.getsockname()[0] if conn is not None else ""
+        return address if address and address != "0.0.0.0" else ""
+    except Exception:
+        return ""
+
+
 def _remember_peer_address(token, row):
-    """Store the address a connection worked over in the peer entry (saved on change)."""
+    """Store the address and own adapter a connection worked over in the peer entry (saved on change)."""
     try:
         with istate.lock:
             for peer in istate.config.get("peers", []) or []:
                 if isinstance(peer, dict) and peer_identity(peer) == token:
                     changed = peer_reach.remember_address(peer, row["host"], row["port"],
                                                           row.get("via"))
+                    way_changed = peer_route.remember_way(peer, row.get("bind") or "",
+                                                          row.get("way") or "", row["host"],
+                                                          row["port"])
                     break
             else:
                 return False
-            if changed:
+            if changed or way_changed:
                 save_config(istate.config)
         if changed:
             log("INFO", f"peer {token}: address {row['host']}:{row['port']} "
                         f"({peer_reach.via_label(row.get('via') or peer_reach.classify_via(row['host']))}) "
                         "remembered for the next connection")
-        return changed
+        if way_changed and row.get("bind"):
+            log("INFO", f"peer {token}: way over {row.get('way') or row['bind']} remembered, "
+                        "checked again on every connection")
+        return changed or way_changed
     except Exception as e:
         log("WARN", f"peer address {row.get('host')} not stored: {e!r}")
         return False
@@ -5296,6 +5392,8 @@ def _connect_peer_address(token, name, row, stop_event):
     host, port = row["host"], row["port"]
     s = None
     try:
+        # Out of the adapter the search answer came in on (or the one that
+        # worked last), not the one Windows prefers (BOOK-Viktor 28.11.).
         s = _open_peer_socket(host, port, 3.0, row.get("bind") or "")
         _set_tcp_nodelay(s)
     except Exception as e:
@@ -5306,6 +5404,14 @@ def _connect_peer_address(token, name, row, stop_event):
         if s is not None:
             _safe_close(s)
         return False
+    if not row.get("bind"):
+        # Windows chose the adapter: name it on the Peers page and try it first next time.
+        try:
+            local = s.getsockname()[0]
+            if local and local != "0.0.0.0":
+                row = dict(row, bind=local, way=peer_route.adapter_label(local, _route_adapters()))
+        except Exception:
+            pass
     try:
         for level, text in _peer_reach.connected(token, name, row):
             log(level, text)
@@ -5320,6 +5426,19 @@ def _connect_peer_address(token, name, row, stop_event):
         _safe_close(s)
         _peer_reach.disconnected(token)
     return True
+
+
+def _peer_way_view(identity, peer, connected):
+    """``{"local_address", "adapter", "remembered"}`` for the Peers page (never raises)."""
+    try:
+        adapters = _route_adapters()
+        local = _link_local_address(identity) if connected else ""
+        way = peer_route.remembered_way(peer)
+        return {"local_address": local,
+                "adapter": peer_route.adapter_label(local, adapters) if local else "",
+                "remembered": way}
+    except Exception:
+        return None
 
 
 def peer_reach_snapshot(token):
@@ -5362,9 +5481,12 @@ def connect_one(token, stop_event):
             return
         name = peer.get("name", peer.get("host", "peer"))
         # Every known address of this PC in turn (last working, typed in,
-        # remembered, Tailscale device of the same name); one try each.
+        # remembered, Tailscale device of the same name), each from every own
+        # adapter into its network (the way that worked or the search answer
+        # came in on first, peer_route); one try each.
         tried = []
-        for row in _peer_connect_candidates(peer):
+        adapters = _route_adapters()
+        for row in _peer_connect_ways(peer, adapters):
             if _shutdown_event.is_set() or stop_event.is_set():
                 break
             tried.append(row)
@@ -5372,7 +5494,10 @@ def connect_one(token, stop_event):
                 tried = []
                 break
         if tried:
-            _peer_reach.round_failed(token, name, tried)
+            answer = _peer_scan_answer(peer)
+            port = int(peer.get("port", 45781) or 45781)
+            _peer_reach.round_failed(token, name, tried, text=lambda parts: peer_route.failure_text(
+                parts, adapters, answer, port))
         # Backoff, but stay responsive to shutdown and stop.
         end = time.monotonic() + 5.0
         while time.monotonic() < end:
@@ -5452,22 +5577,19 @@ def ping_peer(peer_ref):
     log("INFO", f"ping start {local_name} -> {peer.get('name', host)} {host}:{port}")
     sock = None
     started = time.monotonic()
+    bind = ""
     try:
-        adapters, hints = _connect_source_info()
-        binds = peer_reach.source_addresses(host, adapters, hints.get(str(host).lower(), ""))
-        for i, bind in enumerate(binds):
+        # Same way as the link: the adapter the search answer came in on or
+        # that worked last first, then the other adapters (Viktor 28.11.).
+        sock, bind, _tried = _dial_peer(peer, host, port, 4.0, first=_link_local_address(peer_identity(peer)))
+        if not bind:
             try:
-                sock = _open_peer_socket(host, port, 4.0, bind)
-            except (socket.timeout, TimeoutError, OSError) as e:
-                if i + 1 >= len(binds):
-                    raise
-                log("INFO", f"ping to {host}:{port} from {bind} failed ({e}); trying from {binds[i + 1]}")
-                continue
-            if bind:
-                _note_source_hint({"host": host, "bind": bind})
-                log("INFO", f"ping to {host}:{port} goes out from {bind} (two own adapters in that network)")
-            break
-        log("DEBUG", f"ping tcp connect ok -> {peer.get('name', host)} {host}:{port}")
+                bind = sock.getsockname()[0]
+            except Exception:
+                bind = ""
+        way = peer_route.adapter_label(bind, _route_adapters()) if bind else ""
+        log("DEBUG", f"ping tcp connect ok -> {peer.get('name', host)} {host}:{port}"
+                     + (f" over {way}" if way else ""))
         send_msg(sock, build_local_hello("ping"))
         log("DEBUG", f"ping sent -> {peer.get('name', host)} {host}:{port} screen={format_screen_spec(local_screen)}")
         reply = recv_msg(sock)
@@ -5488,14 +5610,25 @@ def ping_peer(peer_ref):
             "port": port,
             "rtt_ms": rtt_ms,
             "reply": reply,
+            # Own adapter the ping went out of (Peers page: "over WLAN (192.168.8.127)").
+            "local_address": bind,
+            "adapter": way,
         }
     except Exception as e:
-        log("ERROR", f"ping failed -> {peer.get('name', host)} {host}:{port}: {e}")
+        tried = getattr(e, "peer_tried", None) or []
+        log("ERROR", f"ping failed -> {peer.get('name', host)} {host}:{port}: {e}"
+                     + (f" (tried over {len(tried)} adapter(s))" if len(tried) > 1 else ""))
         try:
-            # The Web API names the likely cause (peer_discovery.ping_failure_hint).
+            # The Web API names the likely cause (peer_discovery.ping_failure_hint);
+            # with a search answer or several adapters per adapter and without a
+            # firewall guess unless no adapter got any answer (peer_route).
             e.ping_target = (host, port)
             # Answered the network search lately: the hint says "blocked", not "off".
             e.ping_answered = pdisc.SCAN_ANSWERS.lookup(host=host, device_id=peer.get("device_id"))
+            answer = _peer_scan_answer(peer)
+            if tried and (len(tried) > 1 or answer or any(t.get("bind") for t in tried)):
+                e.ping_hint = (f"No connection to {host} on port {port}: "
+                               + peer_route.failure_text(tried, _route_adapters(), answer, port))
         except Exception:
             pass
         raise
@@ -5782,6 +5915,8 @@ def build_status_snapshot():
                 # Last working address and why it is not connected now (Peers page).
                 "reach": peer_reach_snapshot(ident),
                 "addresses": peer_reach.known_addresses(p),
+                # Own adapter of the running link, and the way remembered for the next one.
+                "way": _peer_way_view(ident, p, connected),
                 "connected_at": conn.get("connected_at") if isinstance(conn, dict) else None,
                 "last_seen": conn.get("last_seen") if isinstance(conn, dict) else None,
                 "remote": [
@@ -6990,6 +7125,7 @@ def run():
         get_local_ipv4s=get_local_ipv4s,
         get_local_ipv4_networks=get_local_ipv4_networks,
         ping_peer=ping_peer,
+        note_scan_answers=note_scan_answers,
         pair_requests=_pair_requests,
         request_overlay=request_overlay,
         hide_overlay=hide_overlay,

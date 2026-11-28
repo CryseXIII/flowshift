@@ -9,7 +9,7 @@ without Windows and without a second PC:
 - ``FirewallCheck`` with a fake PowerShell runner (check, repair, cancelled).
 - ``peer_discovery``: scan rows marked as already added, the search answers
   registry, the "answered the search, connection blocked" texts.
-- ``peer_reach.source_addresses``: two own adapters into the same /24.
+- ``peer_route.bind_order``: two own adapters into the same /24.
 - The scan and ping API routes with fakes.
 """
 from __future__ import annotations
@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import firewall_rules as fw
 import peer_discovery as pd
 import peer_reach as pr
+import peer_route as route
 
 PY = r"C:\Program Files\Python315\pythonw.exe"
 
@@ -233,33 +234,36 @@ class SourceAddressTests(unittest.TestCase):
     WLAN = {"name": "WLAN", "address": "192.168.8.127", "prefix": 24}
     WG = {"name": "WireGuard Tunnel", "address": "192.168.8.201", "prefix": 24}
 
+    # Merged with peer_route (one implementation for the way to a PC): one
+    # adapter into the network binds to it, then lets Windows choose.
     def test_one_adapter_lets_windows_choose(self):
-        self.assertEqual(pr.source_addresses("192.168.8.18", [self.WLAN]), [""])
-        self.assertEqual(pr.source_addresses("100.101.7.9", [self.WLAN, self.WG]), [""])
-        self.assertEqual(pr.source_addresses("laptop.local", [self.WLAN, self.WG]), [""])
+        self.assertEqual(route.bind_order("192.168.8.18", [self.WLAN]), ["192.168.8.127", ""])
+        self.assertEqual(route.bind_order("100.101.7.9", [self.WLAN, self.WG]), [""])
+        self.assertEqual(route.bind_order("laptop.local", [self.WLAN, self.WG]), [""])
 
     def test_two_adapters_into_the_same_network_lan_first_then_vpn(self):
-        self.assertEqual(pr.source_addresses("192.168.8.18", [self.WG, self.WLAN]),
+        self.assertEqual(route.bind_order("192.168.8.18", [self.WG, self.WLAN]),
                          ["192.168.8.127", "192.168.8.201"])
 
     def test_preferred_way_of_the_search_answer_first(self):
-        self.assertEqual(pr.source_addresses("192.168.8.18", [self.WLAN, self.WG], "192.168.8.201"),
+        self.assertEqual(route.bind_order("192.168.8.18", [self.WLAN, self.WG], ["192.168.8.201"]),
                          ["192.168.8.201", "192.168.8.127"])
         # A preferred address that is not (any longer) an own one is ignored.
-        self.assertEqual(pr.source_addresses("192.168.8.18", [self.WLAN, self.WG], "10.0.0.1"),
+        self.assertEqual(route.bind_order("192.168.8.18", [self.WLAN, self.WG], ["10.0.0.1"]),
                          ["192.168.8.127", "192.168.8.201"])
 
     def test_wireguard_with_a_slash_32_address_in_the_same_24_counts(self):
         wg32 = dict(self.WG, prefix=32)
-        self.assertEqual(pr.source_addresses("192.168.8.18", [self.WLAN, wg32]),
+        self.assertEqual(route.bind_order("192.168.8.18", [self.WLAN, wg32]),
                          ["192.168.8.127", "192.168.8.201"])
 
-    def test_with_sources_and_labels(self):
-        rows = pr.with_sources([{"host": "192.168.8.18", "port": 45781, "via": "lan"}],
-                               [self.WLAN, self.WG])
-        self.assertEqual([r["bind"] for r in rows], ["192.168.8.127", "192.168.8.201"])
+    def test_bound_rows_are_labelled(self):
+        rows = [{"host": "192.168.8.18", "port": 45781, "via": "lan", "bind": bind}
+                for bind in route.bind_order("192.168.8.18", [self.WLAN, self.WG])]
         text = pr.failure_sentence([dict(rows[0], reason="timeout")])
         self.assertIn("192.168.8.18 (LAN, from 192.168.8.127)", text)
+        text = pr.failure_sentence([dict(rows[0], reason="timeout", way="WLAN (192.168.8.127)")])
+        self.assertIn("192.168.8.18 (LAN) over WLAN (192.168.8.127)", text)
 
 
 class ApiTests(unittest.TestCase):

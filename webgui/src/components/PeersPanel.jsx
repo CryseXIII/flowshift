@@ -33,10 +33,13 @@ export function reachText(row) {
   if (!row) return ''
   const reach = row.reach || {}
   const last = reach.last_ok
-  const lastText = last ? `${last.host}:${last.port} (${REACH_VIA_LABELS[last.via] || 'LAN'})` : ''
+  const lastText = last ? `${last.host}:${last.port} (${REACH_VIA_LABELS[last.via] || 'LAN'})${last.adapter ? ` over ${last.adapter}` : ''}` : ''
   if (row.connected) {
     const remote = Array.isArray(row.remote) ? `${row.remote[0]}:${row.remote[1]}` : ''
-    return `Connected${remote ? ` via ${remote}` : (lastText ? ` via ${lastText}` : '')}.`
+    // Own adapter of the running link (status peers[].way, Viktor 28.11.).
+    const adapter = row.way?.adapter || ''
+    if (remote) return `Connected via ${remote}${adapter ? ` over ${adapter}` : ''}.`
+    return `Connected${lastText ? ` via ${lastText}` : ''}.`
   }
   const parts = []
   if (reach.failure) {
@@ -187,7 +190,7 @@ export default function PeersPanel({ status, onUpdated }) {
     setPingHint(null)
     try {
       const r = await api.pingPeer(ref)
-      setPingResults((prev) => ({ ...prev, [ref]: { pinging: false, rtt_ms: r.rtt_ms, host: r.host } }))
+      setPingResults((prev) => ({ ...prev, [ref]: { pinging: false, rtt_ms: r.rtt_ms, host: r.host, adapter: r.adapter || '' } }))
     } catch (e) {
       setPingResults((prev) => ({ ...prev, [ref]: { pinging: false, error: e.message } }))
       // The API names the likely cause (firewall, FlowShift not running, ...).
@@ -452,7 +455,7 @@ export default function PeersPanel({ status, onUpdated }) {
                   <td>{peer.port}</td>
                   <td><code style={{ fontSize: '.72rem' }}>{(peer.device_id || '').slice(0, 16)}…</code></td>
                   <td data-testid="discovered-version">{versionText(peer)}</td>
-                  <td>{VIA_LABELS[peer.via] || VIA_LABELS.broadcast}</td>
+                  <td>{VIA_LABELS[peer.via] || VIA_LABELS.broadcast}{peer.local_address ? ` (answer on ${peer.local_address})` : ''}</td>
                   <td>
                     {peer.known ? (
                       <span data-testid="discovered-known" style={{ color: 'var(--text-muted)', fontSize: '.78rem' }}>
@@ -508,7 +511,7 @@ function PingButton({ peer, pingResults, onPing }) {
   const err = pr?.error
 
   if (pinging) return <span style={{ color: 'var(--text-dim)', fontSize: '.78rem' }}><i className="fas fa-spinner fa-spin" /> pinging…</span>
-  if (rtt != null) return <span style={{ color: rtt < 50 ? 'var(--green)' : rtt < 150 ? 'var(--orange)' : 'var(--red)', fontSize: '.78rem', cursor: 'pointer' }} onClick={onPing}>{rtt}ms</span>
+  if (rtt != null) return <span style={{ color: rtt < 50 ? 'var(--green)' : rtt < 150 ? 'var(--orange)' : 'var(--red)', fontSize: '.78rem', cursor: 'pointer' }} onClick={onPing} title={pr.adapter ? `over ${pr.adapter}` : undefined}>{rtt}ms</span>
   if (err) return <span style={{ color: 'var(--red)', fontSize: '.72rem', cursor: 'pointer' }} onClick={onPing} title={err}>ERR</span>
 
   return (
