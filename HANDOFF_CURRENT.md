@@ -2,8 +2,42 @@
 
 ## Release state
 
-- Current version: `0.7.7-dev.1` (`v0.7.6` is published, so main goes on
-  towards `v0.7.7`). Task `flowshift-vorschau-stream-wirklich-bauen` (Viktor
+- Current version: `0.7.8-dev.1` (`v0.7.7` is tagged, so main goes on
+  towards `v0.7.8`). Task `flowshift-usb-firewall-und-peer-version` (Viktor
+  28.11. 17:51: LAPTOP-K85O4NIN answered the search, every connect and ping
+  from BOOK-Viktor timed out, the Peers page said the PC may be off):
+  - Cause narrowed down in code: the installer (also from a USB package, same
+    `install_flowshift.ps1`) adds `FlowShift (TCP)`/`(UDP)` 45781 with
+    `-Profile Any`, but only logs a WARN when that fails, and the runtime never
+    checked; a block rule for Python (Windows prompt "Cancel") wins over it.
+    Second cause on BOOK-Viktor: WLAN 192.168.8.127/24 and WireGuard
+    192.168.8.201/24 in the same network. The search reply came over the WLAN
+    socket (the log said "via vpn" only because the address was also in the
+    WireGuard list), TCP went out over the route Windows chose; the other PC
+    answers into the LAN and the answer of a connection from .201 is lost.
+  - New `firewall_rules.py`: read the rules (no admin), `evaluate` per
+    protocol and profile, block rules for FlowShift's own Python; startup
+    check 5 s after start (log INFO/WARN), `GET /api/firewall`,
+    `POST /api/firewall/check|repair`; repair runs through the administrator
+    prompt (`Start-Process -Verb RunAs`) when not elevated, adds the installer
+    rules, switches block rules for FlowShift's Python off. Peers page: red box
+    with `Set up firewall`.
+  - Search reply carries `version` and `variant` (`installed`/`usb`/`source`;
+    installer writes `install_source` into `install_state.json`); list column
+    "FlowShift", older PCs "unknown (older version)". Rows get `known`/
+    `known_as` ("Already added as ..."), `/api/peers/add` refuses a known
+    device ID (409). `local_address` = own address the answer came in on.
+  - `peer_discovery.SCAN_ANSWERS` (6 h): a ping/connection without answer to a
+    PC that answered the search says "answered the network search ..., Windows
+    Firewall on that PC most likely blocks it" (`reach.blocked`,
+    `search_answered`).
+  - `peer_reach.source_addresses`/`with_sources`: with two own adapters into
+    the network of the peer, connector and ping bind to each own address in
+    turn (search answer's way or last working first, then non-VPN, then VPN).
+  - Open: live check with two PCs (`MANUAL_TEST_CHECKLIST.md` "Search
+    answered, connection blocked ..."), WebGUI tests and build on a machine
+    with the toolchain.
+- Previous task `flowshift-vorschau-stream-wirklich-bauen` (`0.7.7-dev.1`, Viktor
   27.11. 11:36 "den Videostream hinbekommen", finding 28.11.: only stage 1
   existed, the switch did nothing): the remote preview now shows a picture.
   - Target (controlled PC): `_answer_preview_request` checks pairing

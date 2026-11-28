@@ -10,10 +10,20 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- `v0.7.6` is published and backported; main is `0.7.7-dev.1` for `v0.7.7`
-  (task `flowshift-vorschau-stream-wirklich-bauen`: remote preview with
-  picture). The backport of `v0.7.5` (`task/release-v0.7.5-nach-main`) is
-  still open if `plan` names it.
+- `v0.7.7` is tagged; main is `0.7.8-dev.1` for `v0.7.8` (task
+  `flowshift-usb-firewall-und-peer-version`: firewall check and `Set up
+  firewall` button, version/variant in the search answer, "search answered,
+  connection blocked" text, connection bound to the way of the search answer
+  with two adapters into the same network, already added PCs marked). If
+  `plan` names it, the backport of `v0.7.7` is still open. The backport of
+  `v0.7.5` (`task/release-v0.7.5-nach-main`) is still open if `plan` names it.
+- Open manual test (two PCs, `MANUAL_TEST_CHECKLIST.md` "Search answered,
+  connection blocked; firewall button; version in the list"): BOOK-Viktor
+  with WLAN + WireGuard in 192.168.8.0/24 connects to LAPTOP-K85O4NIN once
+  both run `0.7.8-dev.1`; the button on the laptop adds the rules after the
+  Windows prompt. WebGUI tests `PeersPanel.test.jsx` (new cases for the
+  firewall box, version column, "Already added") and `vite build` were not
+  run here (no WebGUI toolchain).
 - `v0.7.4` is published; main is `0.7.5-dev.1` for `v0.7.5`. Left before
   `plan` is clear: the backport of `v0.7.4` (PR 64, Viktor merges). Since
   `0.7.5-dev.1` `scripts/bump_dev_version.py` also reads the release tags of

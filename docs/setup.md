@@ -11,6 +11,9 @@ through a packaged Windows setup. There is no video viewer or Tauri GUI yet.
 - All devices on the same LAN (Ethernet recommended)
 - Firewall must allow **TCP 45781** (peer link) and **UDP 45781** (discovery)
   inbound; the installer adds both rules for all profiles (`-Profile Any`).
+  Since `0.7.8-dev.1` FlowShift checks this at start; when a profile is closed
+  or a block rule for FlowShift's Python wins, the Peers page shows why and
+  the button **Set up firewall** (Windows asks for administrator rights).
   Scan replies also arrive on UDP 45781, so a scan works on a Public network
   profile too.
 
@@ -472,6 +475,7 @@ their next start); the others see "Update available" in Software Update.
 | Problem | Fix |
 |---|---|
 | Device not found | Check firewall (UDP/TCP 45781), same subnet; over a VPN enter the address on the Peers page |
+| Found by the scan, but ping/connect time out | The other PC blocks TCP 45781: on that PC open Peers and click **Set up firewall** (older versions: install the current FlowShift there, e.g. from a USB package) |
 | Ping fails over WireGuard/Tailscale | Windows treats the VPN as a "Public" network: the installer's rules `FlowShift (TCP)`/`FlowShift (UDP)` allow 45781 for all profiles (`-Profile Any`); a block rule for Python/FlowShift under Inbound Rules wins over them; with Tailscale the ACL must allow both PCs |
 | Cannot connect | Confirm the peer runs `tray.py --tray`, correct IP/port |
 | Hotkey shows "(ungültig)" | Its target peer was removed; reassign or reset hotkeys |

@@ -45,6 +45,7 @@ import action_handlers
 import hotkey_status as hks
 import input_trigger as it
 import lan_scan
+import firewall_rules
 import autostart
 import wheel_gesture as wg
 import update_credentials
@@ -4994,6 +4995,9 @@ def discovery_thread():
                 "display_name": istate.config.get("device_name", ""),
                 "port": port,
                 "screen": get_virtual_screen_spec(),
+                # The search list shows what runs here without a connection.
+                "version": version.APP_VERSION,
+                "variant": install_variant(),
             }
             payload = json.dumps(reply).encode("utf-8")
             for target in lan_scan.reply_targets(addr, req):
@@ -5006,6 +5010,61 @@ def discovery_thread():
         log("ERROR", f"discovery listener failed on port {port}")
     finally:
         srv.close()
+
+
+_install_variant_cache = []
+
+
+def install_variant():
+    """``source`` (not the official install folder), ``usb`` or ``installed``.
+
+    ``usb``: the last install or update came from a USB package
+    (``install_source`` in ``install_state.json``, written by the installer
+    since ``0.7.8-dev.1``).
+    """
+    if _install_variant_cache:
+        return _install_variant_cache[0]
+    variant = "installed"
+    try:
+        runtime_root = _update_runtime_root()
+        if is_development_mode(runtime_root):
+            variant = "source"
+        else:
+            path = _resolve_update_data_dir() / "install_state.json"
+            with open(path, "r", encoding="utf-8-sig") as f:
+                state = json.load(f)
+            if isinstance(state, dict) and str(state.get("install_source") or "").lower() == "usb":
+                variant = "usb"
+    except Exception:
+        pass
+    _install_variant_cache.append(variant)
+    return variant
+
+
+_firewall_check = firewall_rules.FirewallCheck(
+    port=lambda: int(istate.config.get("port", 45781) or 45781))
+
+
+def _startup_firewall_check():
+    """Once after start: say in the log (and on the Peers page) when the port is closed."""
+    if os.name != "nt":
+        return
+    time.sleep(5.0)
+    try:
+        state = _firewall_check.check()
+    except Exception as e:
+        log("WARN", f"firewall check failed: {e!r}")
+        return
+    if not state.get("checked"):
+        log("WARN", f"firewall check: {state.get('text') or state.get('reason')}")
+    elif state.get("ok"):
+        log("INFO", f"firewall check: {state.get('text')}")
+    else:
+        log("WARN", f"firewall check: {state.get('text')}")
+    try:
+        web_api.publish_event({"type": "status_update"})
+    except Exception:
+        pass
 
 
 def peer_token(peer):
@@ -5085,16 +5144,57 @@ def _peer_connect_candidates(peer):
             row["entry"] = entry
         return row
 
+    adapters, hints = _connect_source_info()
     rows = peer_reach.candidate_addresses(peer)
-    for row in rows:
+    for row in peer_reach.with_sources(rows, adapters, hints):
         yield tagged(row)
     status = _tailscale_status_cached()
     if status is None:
         return
     known = {(r["host"].lower(), r["port"]) for r in rows}
-    for row in peer_reach.candidate_addresses(peer, status):
-        if (row["host"].lower(), row["port"]) not in known:
-            yield tagged(row)
+    extra = [row for row in peer_reach.candidate_addresses(peer, status)
+             if (row["host"].lower(), row["port"]) not in known]
+    for row in peer_reach.with_sources(extra, adapters, hints):
+        yield tagged(row)
+
+
+# Own address a connection to a host worked from (two adapters into the same
+# network, peer_reach.source_addresses); in memory only.
+_source_hints = {}
+_source_hints_lock = threading.Lock()
+
+
+def _connect_source_info():
+    """Own adapters and the preferred own address per host for ``with_sources``."""
+    try:
+        adapters = get_local_ipv4_networks()
+    except Exception:
+        adapters = []
+    hints = {h.lower(): a for h, a in pdisc.SCAN_ANSWERS.hints().items()}
+    with _source_hints_lock:
+        hints.update(_source_hints)
+    return adapters, hints
+
+
+def _note_source_hint(row):
+    if row.get("bind"):
+        with _source_hints_lock:
+            _source_hints[row["host"].lower()] = row["bind"]
+
+
+def _open_peer_socket(host, port, timeout, bind=""):
+    """TCP connection to ``host``:``port``, from the own address ``bind`` when given."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout)
+        if bind:
+            # Windows sends from the adapter that owns the bound address.
+            s.bind((bind, 0))
+        s.connect((host, port))
+    except Exception:
+        _safe_close(s)
+        raise
+    return s
 
 
 def _remember_peer_address(token, row):
@@ -5125,9 +5225,7 @@ def _connect_peer_address(token, name, row, stop_event):
     host, port = row["host"], row["port"]
     s = None
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.settimeout(3.0)
-        s.connect((host, port))
+        s = _open_peer_socket(host, port, 3.0, row.get("bind") or "")
         _set_tcp_nodelay(s)
     except Exception as e:
         # First failure of a streak and a summary every few minutes, not one
@@ -5140,6 +5238,7 @@ def _connect_peer_address(token, name, row, stop_event):
     try:
         for level, text in _peer_reach.connected(token, name, row):
             log(level, text)
+        _note_source_hint(row)
         _remember_peer_address(token, row)
         web_api.publish_event({"type": "status_update"})
         peer_handler(s, (host, port), False, dial_host=host, dial_port=port,
@@ -5156,6 +5255,20 @@ def peer_reach_snapshot(token):
     """Last working address and why the peer is not connected now (Peers page)."""
     snap = _peer_reach.snapshot(token)
     snap["text"] = _peer_reach.sentence(token)
+    peer = find_config_peer_by_token(token) or {}
+    answered = pdisc.SCAN_ANSWERS.lookup(host=peer.get("host"), device_id=peer.get("device_id"))
+    if answered:
+        snap["search"] = answered
+        failure = snap.get("failure") or {}
+        blocked = pdisc.reach_blocked_text(failure.get("tried"), peer.get("name") or answered.get("name"),
+                                           answered.get("host") or peer.get("host"),
+                                           peer.get("port") or answered.get("port"), answered)
+        if blocked:
+            # Search answered, connection gets no answer: not "the PC is off".
+            snap["text"] = (f"Not connected since "
+                            f"{time.strftime('%H:%M:%S', time.localtime(snap.get('failing_since') or failure.get('at') or time.time()))}: "
+                            f"{blocked}")
+            snap["blocked"] = True
     return snap
 
 
@@ -5269,9 +5382,20 @@ def ping_peer(peer_ref):
     sock = None
     started = time.monotonic()
     try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(4.0)
-        sock.connect((host, port))
+        adapters, hints = _connect_source_info()
+        binds = peer_reach.source_addresses(host, adapters, hints.get(str(host).lower(), ""))
+        for i, bind in enumerate(binds):
+            try:
+                sock = _open_peer_socket(host, port, 4.0, bind)
+            except (socket.timeout, TimeoutError, OSError) as e:
+                if i + 1 >= len(binds):
+                    raise
+                log("INFO", f"ping to {host}:{port} from {bind} failed ({e}); trying from {binds[i + 1]}")
+                continue
+            if bind:
+                _note_source_hint({"host": host, "bind": bind})
+                log("INFO", f"ping to {host}:{port} goes out from {bind} (two own adapters in that network)")
+            break
         log("DEBUG", f"ping tcp connect ok -> {peer.get('name', host)} {host}:{port}")
         send_msg(sock, build_local_hello("ping"))
         log("DEBUG", f"ping sent -> {peer.get('name', host)} {host}:{port} screen={format_screen_spec(local_screen)}")
@@ -5299,6 +5423,8 @@ def ping_peer(peer_ref):
         try:
             # The Web API names the likely cause (peer_discovery.ping_failure_hint).
             e.ping_target = (host, port)
+            # Answered the network search lately: the hint says "blocked", not "off".
+            e.ping_answered = pdisc.SCAN_ANSWERS.lookup(host=host, device_id=peer.get("device_id"))
         except Exception:
             pass
         raise
@@ -6805,8 +6931,11 @@ def run():
         usb_package_job=usb_package.UsbPackageJob(
             _update_runtime_root(), _resolve_update_data_dir() / "updates" / "usb-build",
             log=lambda level, text: log(level, text), log_path=LOG_FILE),
+        # Peers page: is the FlowShift port open in Windows Firewall here.
+        firewall_check=_firewall_check,
     )
     start_worker("web_api_server", lambda: web_api.start_api_server())
+    threading.Thread(target=_startup_firewall_check, name="firewall_check", daemon=True).start()
     start_worker("edge_watcher", edge_watcher)
     report_webgui_problem(_webgui_health_snapshot(), context="startup")
 

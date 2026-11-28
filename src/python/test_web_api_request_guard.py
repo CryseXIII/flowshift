@@ -43,6 +43,8 @@ CHANGING_ROUTES = {
     "/api/peers/add": "/api/peers/add",
     "/api/peers/remove": "/api/peers/remove",
     "/api/peers/scan": "/api/peers/scan",
+    "/api/firewall/check": "/api/firewall/check",
+    "/api/firewall/repair": "/api/firewall/repair",
     "/api/remote-preview/self-test": "/api/remote-preview/self-test",
     "/api/peers/edit": "/api/peers/edit",
     "/api/peers/ping": "/api/peers/ping",
@@ -80,7 +82,7 @@ READ_ONLY_GET_ROUTES = {
     "/api/clipboard/file-previews/", "/api/clipboard/item/",
     "/api/clipboard/items", "/api/clipboard/preview", "/api/clipboard/profiles",
     "/api/clipboard/progress", "/api/clipboard/status", "/api/clipboard/thumbnail/",
-    "/api/display/layout", "/api/events", "/api/hotkeys", "/api/logs", "/api/peers",
+    "/api/display/layout", "/api/events", "/api/firewall", "/api/hotkeys", "/api/logs", "/api/peers",
     "/api/settings", "/api/status", "/api/update/status", "/api/update/usb-package",
     "/api/update/peer", "/api/webgui/config",
 }

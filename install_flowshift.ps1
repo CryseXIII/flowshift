@@ -104,6 +104,7 @@ $RequiredProgramFiles = @(
     'src\python\overlay_geometry.py', 'src\python\overlay_native_wheel.py', 'src\python\wheel_gesture.py',
     'src\python\action_handlers.py', 'src\python\input_trigger.py', 'src\python\remote_preview.py',
     'src\python\peer_update.py', 'src\python\peer_discovery.py', 'src\python\peer_reach.py',
+    'src\python\firewall_rules.py',
     'src\python\preview_capture.py', 'src\python\preview_stream.py', 'src\python\preview_window.py',
     'src\python\runtime_singleton.py', 'src\python\flowshift.ico'
 )
@@ -1700,6 +1701,10 @@ try {
     }
 
     $installState.details.python.install_method = if ($installState.details.python.install_method) { $installState.details.python.install_method } else { 'existing' }
+    # Read by the runtime: the network search tells other PCs "installed" or
+    # "installed from a USB package" (tray.install_variant).
+    $installSource = if ($script:UsbPackage) { 'usb' } else { 'online' }
+    $installState | Add-Member -NotePropertyName install_source -NotePropertyValue $installSource -Force
     Write-InstallState $installState
 
     # --- Optional NSSM helper (NOT the input path) -----------------------
