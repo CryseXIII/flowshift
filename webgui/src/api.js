@@ -98,6 +98,16 @@ export function peerUpdateAction(action) {
   return post(`/api/update/peer/${action}`, {});
 }
 
+// Receiver: "Always accept updates from <PC>" (trusted: true) or remove it.
+export function trustPeerUpdates(deviceId, trusted, allowDevelopment = true) {
+  return post('/api/update/peer/trust', { device_id: deviceId, trusted, allow_development: allowDevelopment });
+}
+
+// Sender: "Install update on <PC> now" (only when that PC allowed it once).
+export function requestPeerInstall(identity) {
+  return post('/api/update/peer/remote-install', { identity });
+}
+
 // Write-only: FlowShift keeps the Forgejo access in the Windows credential
 // store and never sends it back. null removes it.
 export function saveDevelopmentAccess(token) {
@@ -221,6 +231,16 @@ export function removePeer(index, name, host) {
 
 export function scanNetwork(timeout) {
   return post('/api/peers/scan', { timeout: timeout || 3.0 });
+}
+
+// Peers page: is port 45781 open in Windows Firewall on this PC; "Set up
+// firewall" adds the rules (Windows asks for administrator rights).
+export function checkFirewall() {
+  return post('/api/firewall/check', {});
+}
+
+export function repairFirewall() {
+  return post('/api/firewall/repair', {});
 }
 
 // Settings > Remote Preview: capture and show one picture of this PC's screen.

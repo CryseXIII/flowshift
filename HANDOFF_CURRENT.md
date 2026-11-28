@@ -2,8 +2,207 @@
 
 ## Release state
 
-- Current version: `0.7.7-dev.1` (`v0.7.6` is published, so main goes on
-  towards `v0.7.7`). Task `flowshift-vorschau-stream-wirklich-bauen` (Viktor
+- Current version: `0.7.8-dev.5` (`v0.7.7` is tagged, so main goes on
+  towards `v0.7.8`; `0.7.8-dev.4` belongs to the parallel task
+  `flowshift-stable-update-alte-usb-fassung`, `0.7.8-dev.2` to
+  `flowshift-verbindung-gleicher-netzweg`). Task `flowshift-update-anderer-pc-von-hier` (Viktor
+  28.11. 18:00/18:43: BOOK-Viktor `0.7.8-dev.1` offered three times to
+  LAPTOP-K85O4NIN `0.7.1-dev.6`, no answer; the laptop refused the preview
+  with `pairing_required` while it was linked and controlled BOOK-Viktor):
+  - Cause confirmed in code: `0.7.1-dev.6` predates learning the device ID of
+    an entry typed in by address (`rm.learn_peer_device` came in
+    `0.7.1-dev.8`, `adopt_peer_device_id` in `0.7.2-dev.1`), so the laptop
+    keeps BOOK-Viktor as `endpoint:...`, `trusted_peer` is None, offer and
+    preview are refused; that version answered a refused offer with nothing.
+    The laptop needs one update by hand (USB package) before any fix works
+    there.
+  - Receiver answers every offer (`PeerUpdateController._decline`,
+    `peer_update_status` `state=idle` + `declined {code, pairing}`):
+    `not_paired` (`pairing_hint` -> `address_entry`/`missing`),
+    `development_version_not_allowed`, `not_newer`, `busy`; the same offer
+    again repeats the current state. Statuses carry `trusts_sender`. Sender
+    (`PeerUpdateMonitor`): phase `declined` with the missing click in the text
+    (`describe(entry, this)`), `on_offer_sent` + virtual phase `no_answer`
+    after `OFFER_ANSWER_SECONDS` (20 s) for receivers older than this version;
+    declined-only statuses are taken also from unpaired PCs
+    (`is_decline_only`).
+  - Pairing from one place: an unpaired caller (hello) or an offer from it
+    starts `tray._verify_address_entries`: ping (quiet) of every address-only
+    entry, at most every 120 s each; the pong fills in the device ID
+    (`ping_peer` -> `rm.learn_peer_device`). Caller's claims never upgrade.
+  - Trusted device (`updates.from_peers.trusted_devices`, normalized in
+    `config_schema`, max 16, `POST /api/update/peer/trust`, only paired
+    device IDs, kept by `/api/update/peer/settings`): offers of it are at
+    least downloaded, development versions allowed per entry, a declined
+    development offer is taken again after the click (`_declined_offer`,
+    `settings_changed`). `peer_update_install_request` (sender button
+    "Install update on <PC> now", `tray.request_peer_install`,
+    `POST /api/update/peer/remote-install`) -> `on_install_request`: only for
+    a trusted, paired sender with the current offer; 15 s tray notice
+    (`REMOTE_ANNOUNCE_SECONDS`), same safety wait as every install.
+  - Update result: the updater starts the new version for its health check
+    before it writes `last_update_result.json`, so the new process found
+    "installing" and the success record of an earlier run and went to
+    `error` (BOOK-Viktor 18:31). `UpdateManager._resolve_finished_install`:
+    running the target of the interrupted install -> `up_to_date`;
+    a success record of another run is no longer an error; a watcher reads
+    the result file again for 5 min (`_watch_external_result`).
+  - WebGUI: Dashboard `PeerUpdateState` button + phases `declined`/
+    `no_answer`; `PeerUpdatePanel` "Always accept updates from <PC>", declined
+    development offer, trusted list with Stop. Tests written
+    (`Dashboard.test.jsx`, `PeerUpdatePanel.test.jsx`), not run here.
+  - No new port, file, dependency or installer change (config key only,
+    `config.example.json`).
+- Parallel task, merged in: `0.7.8-dev.4`, task
+  `flowshift-stable-update-alte-usb-fassung` (Viktor
+  28.11. 18:50/18:55: LAPTOP-K85O4NIN, USB install `0.7.1-dev.6`, Stable with
+  automatic download and install, "failed whenever Check is pressed"; exact
+  text on the laptop still unknown):
+  - Reproduced here against the live GitHub `releases/latest` `v0.7.7`
+    (3 own assets + 2 source archives, 28.11.): the updater code of
+    `0.7.1-dev.6` (commit `05a33f3`) finds `0.7.7` (`update_available`),
+    downloads and verifies `FlowShift-Setup-0.7.7.exe` (redirect to the
+    GitHub file host, SHA-256 matches) and hands it to its runner (plan
+    `installer`, `0.7.1-dev.6 -> 0.7.7`). Asset names, manifest, SHA256SUMS,
+    dev-vs-stable comparison, TLS and rate limit (59 left) are fine; the
+    release format and `update_flowshift.ps1`/`FlowShift.iss`/`update_*.py`
+    have not changed since `05a33f3`. A USB install has the same program files
+    (`update_flowshift.ps1` is a required file of the package); commit
+    `unknown` is normal for every installed copy (no `.git`).
+  - Python-side ways it still ends red, in the simulation: without
+    administrator rights (`not_elevated`, repeated after every Check because
+    policy `install` downloads and hands over again; e.g. FlowShift not started
+    through its task, or a Windows account that is not an administrator, where
+    the task's `RunLevel Highest` gives no admin token), or FlowShift started
+    from an unpacked folder (`development_checkout`, Install stays grey).
+    What runs on Windows (Setup.exe `/FLOWUPDATE`, `install_flowshift.ps1`,
+    health check) is not reproducible here; a failed run there shows under
+    "Last install" with its cause and pauses automatic attempts for that
+    version.
+  - New `test_update_old_clients.py` (in `release_build.RELEASE_TEST_MODULES`):
+    takes `src/python` of `0.7.1-dev.6`, `0.7.1`, `0.7.4`, `0.7.7` from Git
+    (`git show`, no checkout) and runs, in an isolated Python per state,
+    check, download and handoff against a release built with
+    `release_build.manifest_bytes`/`checksums_bytes` and
+    `publish_github_release.local_release_payload`/`release_notes`, with the
+    GitHub redirect; a renamed asset makes the old state fail
+    (`missing_asset`, the guard itself is tested). Skips only when a commit
+    is missing (shallow clone).
+  - New `update_diagnosis.py`: `peer_update_diagnosis` (docs/protocol.md) sent
+    to paired PCs after the hello and on every change (`Broadcaster`, from
+    `_update_status_event`, own thread); received only from paired PCs into
+    `RemoteDiagnoses`, shown as `GET /api/status` `peers[].update_diagnosis`
+    and in Software Update, box "Update state of the other PCs"
+    (`PeerUpdateStates.jsx`, polls `/api/status` every 10 s). Older PCs get
+    "FlowShift X ... does not report its update state yet".
+  - `UpdateManager(elevation_check=update_handoff.is_elevated)`: snapshot
+    `elevated` and `runtime_layout` (`installed`/`unpacked_package`/
+    `source_checkout`); Software Update warns "no administrator rights" before
+    the first install and names an unpacked USB folder with the one step
+    (`install_flowshift.bat` there). Installer `RequiredProgramFiles`,
+    `packaging/build_release.ps1`, `test_release_packaging.ps1` list
+    `update_diagnosis.py`.
+  - Open: on the laptop the text of the failed step (or, once it runs
+    `0.7.8-dev.4`+, BOOK-Viktor's box); WebGUI tests
+    (`SoftwareUpdateSection.test.jsx`) and `vite build` on a machine with the
+    toolchain; `MANUAL_TEST_CHECKLIST.md` "Update state of the other PC ...".
+- Previous: `0.7.8-dev.2` (`0.7.8-dev.1` is task
+  `flowshift-usb-firewall-und-peer-version`, merged in below). Task `flowshift-verbindung-gleicher-netzweg`
+  (Viktor 28.11. 18:03, log of BOOK-Viktor `0.7.7-dev.1`: home WLAN
+  192.168.8.127/24 and WireGuard 192.168.8.201/24 at the same time; the scan
+  found LAPTOP-K85O4NIN 192.168.8.18 "via vpn", then 509 connects timed out
+  and the Peers page blamed the Windows Firewall; with WireGuard off it
+  connected at once). Cause: search and connection took different adapters.
+  - New pure module `peer_route.py`: `own_adapters` (lan_scan rows + `vpn`
+    flag by name or 100.64/10), `bind_order(host, adapters, preferred)` (own
+    addresses to bind to: preferred ones that this PC still has and that lead
+    to the host, then the other adapters into the host's network, non-VPN
+    first; `""` = Windows chooses, added when at most one adapter leads
+    there), `remembered_way`/`remember_way` (`peer["route"]`: local_address,
+    adapter, host, port, at; the entry stays the same device ID),
+    `ScanAnswers` (in memory, 6 h), `failure_text` (per address and adapter;
+    the firewall sentence only when no adapter got an answer),
+    `same_network_hints`, `route_source` (UDP connect, nothing sent).
+  - Search (`lan_scan.scan`): unicast targets inside an adapter's network are
+    asked from that adapter's socket (from each, with two adapters into the
+    same network), others from the unbound socket; every found PC carries
+    `local_address` and `answered_on` (own addresses that got an answer);
+    `route_source` names the own address for answers on the unbound socket.
+    `web_api._scan_broadcast` hands the result to `tray.note_scan_answers`.
+  - Every dial binds the socket: connector (`_peer_connect_ways`: each
+    candidate address once per own address of `_peer_bind_order`: link
+    address, newer of remembered way and search answer, the older, the other
+    adapters), ping (`_dial_peer`), update from a connected PC
+    (`peer_update.open_socket_channel(connect=)`), clipboard data channel
+    (`_clip_open_channel`). The preview runs on the link, so it takes the
+    link's way. The order is rebuilt on every connection: a way this PC no
+    longer has (WLAN left, VPN off) is skipped; the first working one is
+    remembered (also when Windows chose, via `getsockname`).
+  - Surface: `peers[].way` (`local_address`, `adapter` of the running link,
+    `remembered`), `reach.last_ok.local_address/adapter`, failure text per
+    adapter; ping result `local_address`/`adapter`, failure `ping_hint` per
+    adapter; scan rows `local_address`; Diagnostics `network_adapters`,
+    `network_hints`, section "Network" in the report and an info box on the
+    Diagnostics page. `peer_reach` timeout text no longer names a firewall;
+    streaks are kept per (address, own address).
+  - Overlap with task `flowshift-usb-firewall-und-peer-version` (merged from
+    main): its point 4 runs on `peer_route.bind_order` only. Its
+    `peer_reach.source_addresses`/`with_sources` are removed (their tests in
+    `test_firewall_rules.SourceAddressTests` now check `bind_order`; one
+    adapter binds to it, then `""`). Kept from it: `_open_peer_socket`,
+    `_source_hints` (in-memory last working own address, also for typed-in
+    peers without `peer["route"]`), `peer_discovery.SCAN_ANSWERS` (blocked
+    text); `tray._peer_scan_answer` takes the newer of both search stores.
+    Labels: `over <adapter> (<address>)`, `from <address>` without adapter
+    name. Scan `via` is `broadcast` when an adapter socket got the answer.
+    Firewall text after a search answer: when no adapter got a TCP answer
+    `peer_route.failure_text` now says the UDP search gets through but TCP
+    does not, Windows Firewall most likely blocks it (was "no firewall");
+    with a refused/closed answer still no firewall.
+  - Tests: new `test_peer_route.py` (adapter choice, remembered way, search
+    answers, texts, Diagnostics, and `tray.connect_one`/`ping_peer`/update
+    channel against socket stand-ins: Viktor's case WLAN+WireGuard, failing
+    first way, switch to VPN on the road), `test_lan_scan.py` (two adapters
+    into one network), `test_peer_discovery.py` adjusted. WebGUI
+    `PeersPanel.test.jsx` (adapter in the connection column) written, not
+    run here. Manual: `MANUAL_TEST_CHECKLIST.md` "Same way for search and
+    connection".
+- Before: `0.7.8-dev.1` (`v0.7.7` is tagged, so main goes on
+  towards `v0.7.8`). Task `flowshift-usb-firewall-und-peer-version` (Viktor
+  28.11. 17:51: LAPTOP-K85O4NIN answered the search, every connect and ping
+  from BOOK-Viktor timed out, the Peers page said the PC may be off):
+  - Cause narrowed down in code: the installer (also from a USB package, same
+    `install_flowshift.ps1`) adds `FlowShift (TCP)`/`(UDP)` 45781 with
+    `-Profile Any`, but only logs a WARN when that fails, and the runtime never
+    checked; a block rule for Python (Windows prompt "Cancel") wins over it.
+    Second cause on BOOK-Viktor: WLAN 192.168.8.127/24 and WireGuard
+    192.168.8.201/24 in the same network. The search reply came over the WLAN
+    socket (the log said "via vpn" only because the address was also in the
+    WireGuard list), TCP went out over the route Windows chose; the other PC
+    answers into the LAN and the answer of a connection from .201 is lost.
+  - New `firewall_rules.py`: read the rules (no admin), `evaluate` per
+    protocol and profile, block rules for FlowShift's own Python; startup
+    check 5 s after start (log INFO/WARN), `GET /api/firewall`,
+    `POST /api/firewall/check|repair`; repair runs through the administrator
+    prompt (`Start-Process -Verb RunAs`) when not elevated, adds the installer
+    rules, switches block rules for FlowShift's Python off. Peers page: red box
+    with `Set up firewall`.
+  - Search reply carries `version` and `variant` (`installed`/`usb`/`source`;
+    installer writes `install_source` into `install_state.json`); list column
+    "FlowShift", older PCs "unknown (older version)". Rows get `known`/
+    `known_as` ("Already added as ..."), `/api/peers/add` refuses a known
+    device ID (409). `local_address` = own address the answer came in on.
+  - `peer_discovery.SCAN_ANSWERS` (6 h): a ping/connection without answer to a
+    PC that answered the search says "answered the network search ..., Windows
+    Firewall on that PC most likely blocks it" (`reach.blocked`,
+    `search_answered`).
+  - Two own adapters into the network of the peer: connector and ping bind
+    to each own address in turn (since the merge with `0.7.8-dev.2` through
+    `peer_route.bind_order`, see above).
+  - Open: live check with two PCs (`MANUAL_TEST_CHECKLIST.md` "Search
+    answered, connection blocked ..."), WebGUI tests and build on a machine
+    with the toolchain.
+- Previous task `flowshift-vorschau-stream-wirklich-bauen` (`0.7.7-dev.1`, Viktor
   27.11. 11:36 "den Videostream hinbekommen", finding 28.11.: only stage 1
   existed, the switch did nothing): the remote preview now shows a picture.
   - Target (controlled PC): `_answer_preview_request` checks pairing

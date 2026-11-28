@@ -342,6 +342,40 @@ class TrayHandEnteredPeerTests(unittest.TestCase):
         self.assertEqual(rejection["peer"], "Laptop-Bettina")
         self.assertEqual(rejection["edge"], "north")
 
+    def test_unpaired_caller_makes_the_address_entry_confirm_itself(self):
+        # Viktor 28.11. 18:43: the laptop kept BOOK-Viktor as an entry typed in
+        # by address and declined update and preview while BOOK-Viktor was
+        # linked. A caller that is not in the list makes this PC ask the
+        # address typed in itself (ping); only what answers there fills in
+        # the device ID, never the caller's own claims.
+        tray = self.tray
+        pinged = []
+        done = threading.Event()
+
+        def fake_ping(ref, quiet=False):
+            pinged.append((ref, quiet))
+            done.set()
+        tray._address_checks.clear()
+        with mock.patch.object(tray, "ping_peer", fake_ping):
+            self.assertEqual(tray._peer_pairing_hint(DEVICE), "address_entry")
+            self.assertTrue(done.wait(5))
+            self.assertEqual(pinged, [(ENDPOINT, True)])
+            # Rate limited: the next offer within two minutes pings nothing.
+            done.clear()
+            tray._verify_address_entries(DEVICE)
+            self.assertFalse(done.wait(0.3))
+            # A caller known by name or address only never starts a check.
+            tray._address_checks.clear()
+            tray._verify_address_entries("name:BOOK-Viktor")
+            self.assertFalse(done.wait(0.3))
+        self.assertEqual(len(pinged), 1)
+        # The entry is unchanged until the address itself answered.
+        self.assertNotIn("device_id", tray.istate.config["peers"][0])
+        # Without an entry typed in by address: the "Add" click is missing.
+        with tray.istate.lock:
+            tray.istate.config = dict(tray.istate.config, peers=[])
+        self.assertEqual(tray._peer_pairing_hint(DEVICE), "missing")
+
     def test_target_accepts_its_own_address_from_an_older_source(self):
         tray = self.tray
         tray.istate.config = {"device_id": PEER_ID, "device_name": "LAPTOP-K85O4NIN",

@@ -7,6 +7,7 @@ vi.mock('../api.js', () => ({
   getPeerUpdate: vi.fn(),
   savePeerUpdateSettings: vi.fn(),
   peerUpdateAction: vi.fn(),
+  trustPeerUpdates: vi.fn(),
 }))
 
 function status(overrides = {}) {
@@ -105,5 +106,31 @@ describe('PeerUpdatePanel', () => {
     expect(await screen.findByTestId('peer-update-error')).toHaveTextContent('nothing was installed')
     expect(screen.getByTestId('peer-update-last')).toHaveTextContent('installed and running')
     expect(screen.getByText(/What happened \(1\)/)).toBeInTheDocument()
+  })
+
+  it('allows updates from the offering PC once and lists it with Stop (Viktor 28.11.)', async () => {
+    const after = status({
+      state: 'downloaded', offer: { ...OFFER, peer_device_id: 'aa11bb22', trusted: true },
+      trusted_devices: [{ device_id: 'aa11bb22', name: 'Viktor-PC', allow_development: true }] })
+    api.getPeerUpdate
+      .mockResolvedValueOnce(status({ state: 'available', offer: { ...OFFER, peer_device_id: 'aa11bb22', trusted: false } }))
+      .mockResolvedValue(after)
+    api.trustPeerUpdates.mockResolvedValue({ ok: true, trusted_devices: after.peer_update.trusted_devices, peer_update: after.peer_update })
+    render(<PeerUpdatePanel />)
+    const button = await screen.findByLabelText('Always accept updates from Viktor-PC')
+    expect(button).toHaveTextContent('Always accept updates from Viktor-PC')
+    fireEvent.click(button)
+    await waitFor(() => expect(api.trustPeerUpdates).toHaveBeenCalledWith('aa11bb22', true, true))
+    expect(await screen.findByTestId('peer-update-trusted')).toHaveTextContent('Updates from Viktor-PC are accepted by themselves')
+    expect(screen.queryByTestId('peer-update-trust')).toBeNull()
+    expect(screen.getByLabelText('Stop accepting updates from Viktor-PC')).toBeEnabled()
+  })
+
+  it('shows a declined development version with the one-time permission', async () => {
+    api.getPeerUpdate.mockResolvedValue(status({
+      declined_offer: { peer_name: 'BOOK-Viktor', version: '0.7.8-dev.3', reason: 'development_version_not_allowed', peer_device_id: 'aa11bb22' } }))
+    render(<PeerUpdatePanel />)
+    expect(await screen.findByTestId('peer-update-declined')).toHaveTextContent('BOOK-Viktor offers FlowShift 0.7.8-dev.3')
+    expect(screen.getByLabelText('Always accept updates from BOOK-Viktor')).toBeEnabled()
   })
 })

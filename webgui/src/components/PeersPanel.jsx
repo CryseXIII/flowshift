@@ -10,6 +10,15 @@ const MOUSE_SMOOTH_OPTIONS = [
 ]
 
 const VIA_LABELS = { broadcast: 'Local network', tailscale: 'Tailscale', vpn: 'VPN' }
+const VARIANT_LABELS = { installed: 'installed', usb: 'USB package', source: 'source folder' }
+
+// FlowShift version and variant the other PC named in its search answer;
+// PCs before 0.7.8 send neither (Viktor 28.11.).
+export function versionText(peer) {
+  if (!peer || !peer.version) return 'unknown (older version)'
+  const variant = VARIANT_LABELS[peer.variant]
+  return variant ? `${peer.version} (${variant})` : peer.version
+}
 const REACH_VIA_LABELS = { lan: 'LAN', tailscale: 'Tailscale', vpn: 'VPN' }
 
 function clock(seconds) {
@@ -24,10 +33,13 @@ export function reachText(row) {
   if (!row) return ''
   const reach = row.reach || {}
   const last = reach.last_ok
-  const lastText = last ? `${last.host}:${last.port} (${REACH_VIA_LABELS[last.via] || 'LAN'})` : ''
+  const lastText = last ? `${last.host}:${last.port} (${REACH_VIA_LABELS[last.via] || 'LAN'})${last.adapter ? ` over ${last.adapter}` : ''}` : ''
   if (row.connected) {
     const remote = Array.isArray(row.remote) ? `${row.remote[0]}:${row.remote[1]}` : ''
-    return `Connected${remote ? ` via ${remote}` : (lastText ? ` via ${lastText}` : '')}.`
+    // Own adapter of the running link (status peers[].way, Viktor 28.11.).
+    const adapter = row.way?.adapter || ''
+    if (remote) return `Connected via ${remote}${adapter ? ` over ${adapter}` : ''}.`
+    return `Connected${lastText ? ` via ${lastText}` : ''}.`
   }
   const parts = []
   if (reach.failure) {
@@ -57,6 +69,8 @@ export default function PeersPanel({ status, onUpdated }) {
   const [pingHint, setPingHint] = useState(null)
   const [thisPc, setThisPc] = useState(null)
   const [pairRequests, setPairRequests] = useState([])
+  const [firewall, setFirewall] = useState(null)
+  const [firewallBusy, setFirewallBusy] = useState(false)
 
   const [showAddForm, setShowAddForm] = useState(false)
   const [formName, setFormName] = useState('')
@@ -78,6 +92,7 @@ export default function PeersPanel({ status, onUpdated }) {
       const p = await api.getPeers()
       setPairRequests((p && p.pair_requests) || [])
       if (p && p.this_pc) setThisPc(p.this_pc)
+      if (p && p.firewall) setFirewall(p.firewall)
     } catch {
       // Older runtime without pair requests: the page works without them.
     }
@@ -175,12 +190,21 @@ export default function PeersPanel({ status, onUpdated }) {
     setPingHint(null)
     try {
       const r = await api.pingPeer(ref)
-      setPingResults((prev) => ({ ...prev, [ref]: { pinging: false, rtt_ms: r.rtt_ms, host: r.host } }))
+      setPingResults((prev) => ({ ...prev, [ref]: { pinging: false, rtt_ms: r.rtt_ms, host: r.host, adapter: r.adapter || '' } }))
     } catch (e) {
       setPingResults((prev) => ({ ...prev, [ref]: { pinging: false, error: e.message } }))
       // The API names the likely cause (firewall, FlowShift not running, ...).
       setPingHint({ peer: peer.name || peer.host, text: e.detail || e.message })
     }
+  }
+
+  const handleRepairFirewall = async () => {
+    setFirewallBusy(true)
+    try {
+      setFirewall(await api.repairFirewall())
+    } catch (e) {
+      setFirewall((prev) => ({ ...(prev || {}), repair: { status: 'failed', message: e.detail || e.message } }))
+    } finally { setFirewallBusy(false) }
   }
 
   const handleAcceptRequest = async (request) => {
@@ -263,6 +287,29 @@ export default function PeersPanel({ status, onUpdated }) {
             <ButtonIcon name="xmark" /> Close
           </button>
         </div>
+      )}
+
+      {/* ── Windows Firewall of this PC (checked at start) ── */}
+      {firewall && firewall.supported && firewall.checked && firewall.ok === false && (
+        <div className="msg-box error" data-testid="firewall-blocked">
+          <i className="fas fa-shield-halved" />
+          <span>{firewall.text}</span>
+          <button className="btn btn-secondary btn-sm" style={{ marginLeft: 'auto' }} onClick={handleRepairFirewall} disabled={firewallBusy}>
+            <i className={`fas ${firewallBusy ? 'fa-spinner fa-spin' : 'fa-shield-halved'}`} />
+            {firewallBusy ? ' Waiting for Windows…' : ' Set up firewall'}
+          </button>
+        </div>
+      )}
+      {firewall && firewall.repair && (
+        <div className={`msg-box ${firewall.repair.status === 'done' ? 'info' : 'error'}`} data-testid="firewall-repair">
+          <i className="fas fa-circle-info" />
+          <span>{firewall.repair.message}</span>
+        </div>
+      )}
+      {firewall && firewall.supported && firewall.checked && firewall.ok && (
+        <p data-testid="firewall-ok" style={{ color: 'var(--text-dim)', fontSize: '.78rem', margin: '4px 0 8px' }}>
+          <i className="fas fa-shield-halved" /> {firewall.text}
+        </p>
       )}
 
       {/* ── Configured Peers ── */}
@@ -395,8 +442,9 @@ export default function PeersPanel({ status, onUpdated }) {
                 <th>Host</th>
                 <th>Port</th>
                 <th>Device ID</th>
+                <th>FlowShift</th>
                 <th>Found via</th>
-                <th style={{ width: 80 }}></th>
+                <th style={{ width: 120 }}></th>
               </tr>
             </thead>
             <tbody>
@@ -406,11 +454,18 @@ export default function PeersPanel({ status, onUpdated }) {
                   <td><code>{peer.host}</code></td>
                   <td>{peer.port}</td>
                   <td><code style={{ fontSize: '.72rem' }}>{(peer.device_id || '').slice(0, 16)}…</code></td>
-                  <td>{VIA_LABELS[peer.via] || VIA_LABELS.broadcast}</td>
+                  <td data-testid="discovered-version">{versionText(peer)}</td>
+                  <td>{VIA_LABELS[peer.via] || VIA_LABELS.broadcast}{peer.local_address ? ` (answer on ${peer.local_address})` : ''}</td>
                   <td>
-                    <button className="btn btn-secondary btn-sm" onClick={() => handleAddDiscovered(peer)}>
-                      <i className="fas fa-plus" /> Add
-                    </button>
+                    {peer.known ? (
+                      <span data-testid="discovered-known" style={{ color: 'var(--text-muted)', fontSize: '.78rem' }}>
+                        <i className="fas fa-check" /> Already added{peer.known_as ? ` as ${peer.known_as}` : ''}
+                      </span>
+                    ) : (
+                      <button className="btn btn-secondary btn-sm" onClick={() => handleAddDiscovered(peer)}>
+                        <i className="fas fa-plus" /> Add
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -456,7 +511,7 @@ function PingButton({ peer, pingResults, onPing }) {
   const err = pr?.error
 
   if (pinging) return <span style={{ color: 'var(--text-dim)', fontSize: '.78rem' }}><i className="fas fa-spinner fa-spin" /> pinging…</span>
-  if (rtt != null) return <span style={{ color: rtt < 50 ? 'var(--green)' : rtt < 150 ? 'var(--orange)' : 'var(--red)', fontSize: '.78rem', cursor: 'pointer' }} onClick={onPing}>{rtt}ms</span>
+  if (rtt != null) return <span style={{ color: rtt < 50 ? 'var(--green)' : rtt < 150 ? 'var(--orange)' : 'var(--red)', fontSize: '.78rem', cursor: 'pointer' }} onClick={onPing} title={pr.adapter ? `over ${pr.adapter}` : undefined}>{rtt}ms</span>
   if (err) return <span style={{ color: 'var(--red)', fontSize: '.72rem', cursor: 'pointer' }} onClick={onPing} title={err}>ERR</span>
 
   return (

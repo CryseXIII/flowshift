@@ -10,10 +10,45 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- `v0.7.6` is published and backported; main is `0.7.7-dev.1` for `v0.7.7`
-  (task `flowshift-vorschau-stream-wirklich-bauen`: remote preview with
-  picture). The backport of `v0.7.5` (`task/release-v0.7.5-nach-main`) is
-  still open if `plan` names it.
+- Main is `0.7.8-dev.5` (task `flowshift-update-anderer-pc-von-hier`: every
+  update offer answered, "no answer" for old receivers, address entries
+  confirm the device ID through their own address, "Always accept updates
+  from <PC>" + "Install update on <PC> now", successful self-update no longer
+  `state=error`). Open manual test with two PCs: `MANUAL_TEST_CHECKLIST.md`
+  "Update both PCs from one place"; LAPTOP-K85O4NIN needs `0.7.8-dev.5` once
+  by hand (USB package) first. WebGUI tests `Dashboard.test.jsx`,
+  `PeerUpdatePanel.test.jsx` and `vite build` not run here.
+- Task `flowshift-stable-update-alte-usb-fassung` (`0.7.8-dev.4`): the old
+  `0.7.1-dev.6` reads, downloads and hands over the live `v0.7.7` here, so the
+  laptop's failure lies on the laptop (most likely no administrator rights,
+  see `HANDOFF_CURRENT.md`). Open: the exact text on LAPTOP-K85O4NIN (Software
+  Update there, or BOOK-Viktor's box "Update state of the other PCs" once the
+  laptop runs `0.7.8-dev.4`+); WebGUI `SoftwareUpdateSection.test.jsx` and
+  `vite build` (not run here); `MANUAL_TEST_CHECKLIST.md` "Update state of the
+  other PC; stable update of an old USB install".
+- `0.7.8-dev.2` (task `flowshift-verbindung-gleicher-netzweg`): search,
+  connection, ping, update and clipboard channel take the same adapter
+  (`peer_route.py`). Open: Viktor's check on BOOK-Viktor at home with
+  WireGuard on and off and on the road over VPN
+  (`MANUAL_TEST_CHECKLIST.md` "Same way for search and connection"); WebGUI
+  test `PeersPanel.test.jsx` on a machine with `node_modules`. Merged with
+  `flowshift-usb-firewall-und-peer-version`: its point 4 now runs on
+  `peer_route.bind_order` only (`peer_reach.source_addresses`/`with_sources`
+  removed, see `HANDOFF_CURRENT.md`).
+- `v0.7.7` is tagged; main is `0.7.8-dev.1` for `v0.7.8` (task
+  `flowshift-usb-firewall-und-peer-version`: firewall check and `Set up
+  firewall` button, version/variant in the search answer, "search answered,
+  connection blocked" text, connection bound to the way of the search answer
+  with two adapters into the same network, already added PCs marked). If
+  `plan` names it, the backport of `v0.7.7` is still open. The backport of
+  `v0.7.5` (`task/release-v0.7.5-nach-main`) is still open if `plan` names it.
+- Open manual test (two PCs, `MANUAL_TEST_CHECKLIST.md` "Search answered,
+  connection blocked; firewall button; version in the list"): BOOK-Viktor
+  with WLAN + WireGuard in 192.168.8.0/24 connects to LAPTOP-K85O4NIN once
+  both run `0.7.8-dev.1`; the button on the laptop adds the rules after the
+  Windows prompt. WebGUI tests `PeersPanel.test.jsx` (new cases for the
+  firewall box, version column, "Already added") and `vite build` were not
+  run here (no WebGUI toolchain).
 - `v0.7.4` is published; main is `0.7.5-dev.1` for `v0.7.5`. Left before
   `plan` is clear: the backport of `v0.7.4` (PR 64, Viktor merges). Since
   `0.7.5-dev.1` `scripts/bump_dev_version.py` also reads the release tags of

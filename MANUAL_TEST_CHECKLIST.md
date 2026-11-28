@@ -600,6 +600,46 @@ and/or Tailscale, both with the same FlowShift version.
 - Firewall: `Get-NetFirewallRule -DisplayName 'FlowShift*'` lists
   `FlowShift (TCP)` and `FlowShift (UDP)` with profile Any.
 
+### Search answered, connection blocked; firewall button; version in the list (`0.7.8-dev.1`)
+
+Two PCs; PC 2 is the one that does not accept connections (like
+LAPTOP-K85O4NIN on 28.11.).
+
+- [ ] Both PCs on `0.7.8-dev.1` or later. PC 2, Peers page: with the
+      FlowShift rules in place no red firewall box, below the messages the
+      line "Windows Firewall lets other PCs reach FlowShift ...".
+- [ ] PC 2, Windows Defender Firewall > Inbound Rules: disable `FlowShift
+      (TCP)`, restart FlowShift (tray Restart). Peers page: red box "Windows
+      Firewall on this PC blocks other PCs: TCP port 45781 is not open in the
+      Domain, Private, Public profile ..." with the button `Set up firewall`.
+- [ ] PC 1, `Scan Network`: PC 2 is listed with its version and "(installed)"
+      or "(USB package)"; a PC that is in the list already shows "Already added
+      as ..." instead of Add. A PC with an older FlowShift shows
+      "unknown (older version)".
+- [ ] PC 1, Ping PC 2: the red text says PC 2 "answered the network search
+      ..., but does not accept the connection on TCP port 45781: Windows
+      Firewall on PC 2 most likely blocks it ... click 'Set up firewall'"; the
+      Connection column says the same, not "the PC is off".
+- [ ] PC 2, click `Set up firewall`, confirm the Windows prompt: the box turns
+      into "Firewall rules for FlowShift added ...", the red box is gone;
+      Inbound Rules show `FlowShift (TCP)` and `FlowShift (UDP)` enabled with
+      profile Any. Ping from PC 1 works within a few seconds, the connector
+      connects.
+- [ ] Cancel the Windows prompt once: "The administrator prompt was
+      cancelled; nothing changed."
+- [ ] Block rule: in Inbound Rules create a Block rule for FlowShift's
+      `pythonw.exe` (or answer "Cancel" in the Windows prompt for Python);
+      Peers page names "a blocking rule stops it (...)"; `Set up firewall`
+      switches that rule off (it stays in the list, disabled).
+- [ ] Two ways into the same network on PC 1 (WLAN and WireGuard with the
+      same /24, like BOOK-Viktor 192.168.8.127 and 192.168.8.201): Scan, then
+      the Event Log line `peer scan found 1: ... (answer came in on
+      192.168.8.127)`; the connector logs `connected via 192.168.8.18:45781
+      (LAN) from 192.168.8.127` (before: every connect timed out). Ping works.
+- [ ] Install over an older version from a USB package: on PC 1 the scan
+      names PC 2 "(USB package)"; uninstall removes the `FlowShift*` rules
+      again (also the ones the button added).
+
 ### Tray menu, auto-start, button names and Event Log filter (`0.7.2-dev.4`)
 One installed Windows PC (Setup.exe or `install_flowshift.bat` over the old
 installation).
@@ -731,6 +771,29 @@ paths of the copying device.
       "Building the Python package proxy-tools 0.1.0 from its source" and
       saves the ZIP; installed offline on a clean PC, FlowShift and the overlay
       start.
+
+## Same way for search and connection (`0.7.8-dev.2`)
+
+BOOK-Viktor (both `0.7.8-dev.2` or newer) and the laptop, paired. At home
+BOOK-Viktor is in the WLAN and can have WireGuard on in the same network.
+
+- [ ] At home, WireGuard on: Diagnostics > Run shows the info box "Two network
+      adapters lead into the same network 192.168.8.0/24: WLAN (...) and
+      WireGuard (...)". Peers > Scan Network finds the laptop; the column
+      "Found via" shows `(answer on 192.168.8.127)`. Within a few seconds the
+      laptop is connected; the connection column says `Connected via
+      192.168.8.18:45781 over WLAN (192.168.8.127)`. Ping shows the time
+      (tooltip names the adapter). Event Log: `connected via ... over WLAN`,
+      `way over WLAN (...) remembered`.
+- [ ] At home, WireGuard off: same result, no info box in Diagnostics.
+- [ ] On the road over the VPN (WLAN at home gone): the laptop connects again
+      without any click and stays the same entry in the device list; the
+      connection column names the VPN adapter.
+- [ ] Laptop off: the connection column names every adapter with "no answer
+      (timeout)"; after a scan that found the laptop earlier no firewall is
+      blamed; without any answer the text names the Windows Firewall.
+- [ ] Update offer and clipboard of a large file between the two PCs work
+      with WireGuard on (they use the same adapter as the link).
 
 ## Remote preview with picture (`0.7.7-dev.1`, [Karte 833](http://kanban.thegoodhunter.vps/tasks/833))
 
@@ -890,6 +953,40 @@ device ID), A has the higher version. Details and the log lines:
       `packaging/test_release_packaging.ps1`, PowerShell parsing of
       `update_flowshift.ps1`.
 
+## Update both PCs from one place; every offer answered (`0.7.8-dev.5`)
+
+BOOK-Viktor (sender) and LAPTOP-K85O4NIN (receiver). The laptop runs
+`0.7.1-dev.6` and must get `0.7.8-dev.5` once by hand (USB package) before
+any of this works on its side.
+
+- [ ] Before the laptop is updated: BOOK-Viktor Dashboard, row of the laptop:
+      about 20 s after the offer "no answer from LAPTOP-K85O4NIN ... most
+      likely ... does not have BOOK-Viktor with its device ID ... or waits for
+      a click there".
+- [ ] After the laptop runs `0.7.8-dev.5` and connects once: its entry for
+      BOOK-Viktor has the device ID (log `peer ... learned device id` or
+      `identified as device:`); the preview from BOOK-Viktor is no longer
+      refused with `pairing_required`.
+- [ ] Laptop on Stable without the tick, BOOK-Viktor on a newer `-dev`:
+      BOOK-Viktor shows "did not take update ...: it takes no development
+      versions"; the laptop's Software Update shows the declined offer and
+      "Always accept updates from BOOK-Viktor".
+- [ ] Laptop: click "Always accept updates from BOOK-Viktor": the package is
+      fetched by itself (nothing installed); BOOK-Viktor shows "transferred to
+      LAPTOP-K85O4NIN; ready to install from here" and the button "Install
+      update on LAPTOP-K85O4NIN now".
+- [ ] BOOK-Viktor: click the button (not while controlling the laptop):
+      the line goes through "Installs in about 15 s", "Is being installed",
+      "Restarts", "Connected again, version Y"; the laptop shows a tray message
+      15 s before.
+- [ ] Laptop "Stop" at BOOK-Viktor: the button on BOOK-Viktor disappears at
+      the next offer; it stays an offer again.
+- [ ] After a successful self-update: Software Update shows "up to date", no
+      "Recovered interrupted update state" in the Event Log, `update manager
+      initialized state=up_to_date`.
+- [ ] WebGUI `npm test` (`Dashboard.test.jsx`, `PeerUpdatePanel.test.jsx`)
+      and `npm run build`.
+
 ## Course and display of an update of a connected PC (`0.7.1-dev.4`)
 
 PC 1 has the newer version, PC 2 the older one and the setting "Download,
@@ -916,6 +1013,32 @@ install and restart automatically"; both in each other's device list.
       previous version reused" and "dependencies unchanged"; no PyPI download.
 - [ ] WebGUI `npm test` (`Dashboard.test.jsx`) and `npm run build`; PowerShell
       parsing of `install_flowshift.ps1` and `update_flowshift.ps1`.
+
+## Update state of the other PC; stable update of an old USB install (`0.7.8-dev.4`)
+
+BOOK-Viktor and LAPTOP-K85O4NIN, both in each other's device list.
+
+- [ ] Laptop still on `0.7.1-dev.6`: BOOK-Viktor, Settings > Software Update,
+      box "Update state of the other PCs" shows "LAPTOP-K85O4NIN: FlowShift
+      0.7.1-dev.6" and "does not report its update state over the connection
+      yet".
+- [ ] Laptop, Settings > Software Update, channel Stable: click Check. If a
+      yellow box "Updates cannot install: no administrator rights" or "Not
+      installed: FlowShift runs from an unpacked folder" appears (only from
+      `0.7.8-dev.4` on), follow its one step. On `0.7.1-dev.6` note the exact
+      text of the failed step and of "Last install" (the cause).
+- [ ] Laptop on `0.7.8-dev.4` or newer (USB package or "Updates from connected
+      devices" with the development tick): BOOK-Viktor's box shows version,
+      "installed from a USB package", channel Stable, automatic updates, last
+      check and, after a failed check or install, the reason in plain words
+      within a few seconds; after a successful check "Up to date."
+- [ ] Unplug the network on the laptop and click Check there: BOOK-Viktor's
+      box shows "The last check failed: No internet connection ..." (or the
+      DNS/connection text) without reloading the page by hand (10 s).
+- [ ] WebGUI `npx vitest run src/components/SoftwareUpdateSection.test.jsx`
+      (new cases: unpacked folder, no administrator rights, update state of
+      the other PCs) and `npm run build`; PowerShell parsing of
+      `install_flowshift.ps1`, `packaging/test_release_packaging.ps1`.
 
 ## Development update channel (Forgejo)
 

@@ -128,6 +128,28 @@ export default function PeerUpdatePanel() {
     }
   }
 
+  // Viktor 28.11.: allowed once here, the other PC then installs its update
+  // with one button there ("Install update on <this PC> now").
+  const trust = async (deviceId, trusted, label) => {
+    if (busy || !deviceId) return
+    setBusy(true)
+    setMessage(null)
+    try {
+      const result = await api.trustPeerUpdates(deviceId, trusted, true)
+      if (mountedRef.current) {
+        setMessage({ type: 'success', text: trusted
+          ? `Updates from ${label} are accepted by themselves now; ${label} can install them here with one button.`
+          : `Updates from ${label} need your click here again.` })
+        apply(result?.peer_update)
+      }
+      await load()
+    } catch (err) {
+      if (mountedRef.current) setMessage({ type: 'error', text: err.message })
+    } finally {
+      if (mountedRef.current) setBusy(false)
+    }
+  }
+
   if (!info || !draft) {
     return (
       <div className="update-notice" data-testid="peer-update">
@@ -146,6 +168,11 @@ export default function PeerUpdatePanel() {
   const error = info.error
   const cancellable = state === 'downloading' || state === 'waiting'
   const changed = draft.policy !== info.policy || Boolean(draft.allow_development) !== Boolean(info.allow_development)
+  const declined = info.declined_offer
+  const trusted = info.trusted_devices || []
+  const candidate = offer && !offer.trusted && offer.peer_device_id
+    ? { device_id: offer.peer_device_id, name: offer.peer_name }
+    : (!offer && declined?.peer_device_id ? { device_id: declined.peer_device_id, name: declined.peer_name } : null)
 
   return (
     <div className="update-notice" data-testid="peer-update">
@@ -172,6 +199,41 @@ export default function PeerUpdatePanel() {
           device list with its device ID, so nothing is taken from it. To allow updates from it, add it with
           Scan Network under Peers (on both PCs).
         </span>
+      )}
+      {declined && !offer && (
+        <span className="msg-box info" data-testid="peer-update-declined">
+          {declined.peer_name} offers FlowShift {declined.version}, a development version. This PC does not take
+          development versions, so nothing was taken.
+        </span>
+      )}
+      {candidate && (
+        <div className="update-actions" data-testid="peer-update-trust">
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy}
+            onClick={() => trust(candidate.device_id, true, candidate.name)}
+            title={`Fetch every newer version of ${candidate.name} by itself and let ${candidate.name} start the install`}
+            aria-label={`Always accept updates from ${candidate.name}`}>
+            <ButtonIcon name="check" /> Always accept updates from {candidate.name}
+          </button>
+          <span className="update-muted">
+            Once only, for your own PCs: FlowShift then fetches every newer version {candidate.name} offers (also
+            development versions) and checks it, and {candidate.name} can install it here with one button. FlowShift
+            still restarts only when no transfer, clipboard action or forwarding runs.
+          </span>
+        </div>
+      )}
+      {trusted.length > 0 && (
+        <div data-testid="peer-update-trusted">
+          {trusted.map((item) => (
+            <div key={item.device_id} className="update-muted">
+              Updates from {item.name || item.device_id} are accepted by themselves.{' '}
+              <button type="button" className="btn btn-ghost btn-sm" disabled={busy}
+                onClick={() => trust(item.device_id, false, item.name || item.device_id)}
+                aria-label={`Stop accepting updates from ${item.name || item.device_id}`}>
+                <ButtonIcon name="xmark" /> Stop
+              </button>
+            </div>
+          ))}
+        </div>
       )}
       {state === 'downloading' && percent !== null && (
         <div className="transfer-bar-track" aria-label="Transfer progress">

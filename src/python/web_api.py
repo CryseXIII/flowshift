@@ -32,6 +32,7 @@ import input_trigger as it
 import lan_scan
 import overlay_actions as oact
 import peer_discovery as pdisc
+import peer_route
 import remote_preview as rprev
 import runtime_model as rm
 import update_credentials
@@ -723,9 +724,16 @@ def _scan_broadcast(port, timeout=lan_scan.DEFAULT_TIMEOUT, local_device_id="",
     ``via`` says how it answered. Appends the adapter rows to ``searched``.
     """
     found, rows = lan_scan.scan(port, _scan_adapters(), timeout, local_device_id,
-                                unicast=unicast_targets)
+                                unicast=unicast_targets, route_source=peer_route.route_source)
     if searched is not None:
         searched.extend(rows)
+    # The connection later dials each PC from the adapter its answer came in on.
+    note = _r("note_scan_answers")
+    if note:
+        try:
+            note(found)
+        except Exception:
+            pass
     return found
 
 
@@ -757,6 +765,17 @@ def _this_pc(istate):
     if _last_tailscale_self.get("dns_name"):
         info["tailscale_name"] = _last_tailscale_self["dns_name"]
     return info
+
+
+def _firewall_state():
+    """Last firewall check of this PC (``firewall_rules.FirewallCheck``), None without one."""
+    checker = _r("firewall_check")
+    if checker is None:
+        return None
+    try:
+        return checker.state()
+    except Exception:
+        return None
 
 
 def _add_peer_to_config(peer):
@@ -1092,7 +1111,11 @@ def make_api_handler():
                     configured = (istate.config.get("peers") or []) if istate else []
                     self._json({"ok": True, "peers": _normalize_runtime_peers(istate) if istate else [],
                                 "pair_requests": requests.pending(configured) if requests is not None else [],
-                                "this_pc": _this_pc(istate)})
+                                "this_pc": _this_pc(istate),
+                                "firewall": _firewall_state()})
+
+                elif path == "/api/firewall":
+                    self._json(_firewall_state() or {"checked": False, "supported": False})
 
                 elif path == "/api/clipboard/profiles":
                     istate = _r("istate")
@@ -1394,8 +1417,10 @@ def make_api_handler():
                     with istate.lock:
                         cfg = dict(istate.config)
                         updates = dict(cfg.get("updates")) if isinstance(cfg.get("updates"), dict) else {}
+                    previous_peers = config_store.normalize_updates(updates)["from_peers"]
                     updates["from_peers"] = {"policy": body["policy"],
-                                             "allow_development": body["allow_development"]}
+                                             "allow_development": body["allow_development"],
+                                             "trusted_devices": previous_peers["trusted_devices"]}
                     cfg["updates"] = updates
                     saved = save_cfg(cfg)
                     if isinstance(saved, dict):
@@ -1411,6 +1436,91 @@ def make_api_handler():
                     publish_event({"type": "status_update"})
                     self._json({"ok": True, "settings": config_store.normalize_updates(
                         cfg.get("updates"))["from_peers"]})
+
+                elif path == "/api/update/peer/trust":
+                    # Receiver: "Always accept updates from <PC>" (once, for
+                    # exactly that paired device ID) or remove it again.
+                    body = self._read_object_body()
+                    if body is None:
+                        return
+                    device_id = body.get("device_id")
+                    if (set(body) - {"device_id", "trusted", "allow_development"}
+                            or not isinstance(device_id, str)
+                            or type(body.get("trusted")) is not bool
+                            or type(body.get("allow_development", True)) is not bool):
+                        self._error("trust needs device_id (string), trusted (boolean) and optionally "
+                                    "allow_development (boolean)", 400)
+                        return
+                    istate = _r("istate")
+                    save_cfg = _r("save_config")
+                    if istate is None or save_cfg is None:
+                        self._error("settings not available", 503)
+                        return
+                    device_id = device_id.strip().lower()
+                    with istate.lock:
+                        cfg = dict(istate.config)
+                        updates = dict(cfg.get("updates")) if isinstance(cfg.get("updates"), dict) else {}
+                        paired = next((p for p in cfg.get("peers") or [] if isinstance(p, dict)
+                                       and str(p.get("device_id") or "").strip().lower() == device_id), None)
+                    if body["trusted"] and (paired is None or not device_id):
+                        self._error("only a device in this PC's device list with its device ID can be "
+                                    "trusted", 409)
+                        return
+                    from_peers = config_store.normalize_updates(updates)["from_peers"]
+                    trusted = [item for item in from_peers["trusted_devices"]
+                               if item["device_id"] != device_id]
+                    if body["trusted"]:
+                        if len(trusted) >= config_store.MAX_TRUSTED_DEVICES:
+                            self._error("too many trusted devices", 409)
+                            return
+                        trusted.append({
+                            "device_id": device_id,
+                            "name": str(paired.get("name") or paired.get("display_name") or "")[:128],
+                            "allow_development": body.get("allow_development", True),
+                            "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        })
+                    from_peers["trusted_devices"] = trusted
+                    updates["from_peers"] = from_peers
+                    cfg["updates"] = updates
+                    saved = save_cfg(cfg)
+                    if isinstance(saved, dict):
+                        cfg = saved
+                    with istate.lock:
+                        istate.config = cfg
+                    log_fn = _r("log")
+                    if log_fn is not None:
+                        log_fn("INFO", f"peer update: updates from device {device_id} "
+                                       + ("are accepted by themselves now" if body["trusted"] else "no longer trusted"))
+                    controller = _r("peer_update")
+                    if controller is not None:
+                        try:
+                            controller.settings_changed()
+                        except Exception:
+                            pass
+                    publish_event({"type": "status_update"})
+                    self._json({"ok": True, "trusted_devices": config_store.normalize_updates(
+                        cfg.get("updates"))["from_peers"]["trusted_devices"],
+                        "peer_update": controller.snapshot() if controller is not None else None})
+
+                elif path == "/api/update/peer/remote-install":
+                    # Sender: "Install update on <PC> now" (only when that PC
+                    # allowed updates from this one, peer_update.device_trust).
+                    body = self._read_object_body()
+                    if body is None:
+                        return
+                    if set(body) != {"identity"} or not isinstance(body["identity"], str):
+                        self._error("remote install needs exactly identity (string)", 400)
+                        return
+                    request = _r("request_peer_install")
+                    if request is None:
+                        self._json({"ok": False, "error": "not_available"}, 503)
+                        return
+                    ok, result = request(body["identity"])
+                    publish_event({"type": "status_update"})
+                    response = {"ok": bool(ok), "status": result}
+                    if not ok:
+                        response["error"] = result
+                    self._json(response, 202 if ok else 409)
 
                 elif path.startswith("/api/update/peer/") and path.rsplit("/", 1)[-1] in _PEER_UPDATE_ACTIONS:
                     action = path.rsplit("/", 1)[-1]
@@ -1754,6 +1864,12 @@ def make_api_handler():
                     peer = {"name": name, "host": host, "port": port}
                     if body.get("device_id"):
                         peer["device_id"] = body["device_id"]
+                        configured = (_r("istate").config.get("peers") or []) if _r("istate") else []
+                        twin = pdisc.mark_known([{"device_id": body["device_id"]}], configured)[0]
+                        if twin.get("known"):
+                            # A scan row of a PC that is in the list already.
+                            self._error(f"already added as {twin.get('known_as') or host}", 409)
+                            return
                     added, failure = _add_peer_to_config(peer)
                     if failure:
                         self._error(*failure)
@@ -1856,6 +1972,10 @@ def make_api_handler():
                         _last_tailscale_self.update(summary["tailscale"]["self"])
                     searched = []
                     found = _scan_broadcast(port, timeout, local_device_id, targets, searched=searched)
+                    # PCs that are in the list already are marked, not offered again.
+                    configured = (_r("istate").config.get("peers") or []) if _r("istate") else []
+                    pdisc.mark_known(found, configured)
+                    pdisc.SCAN_ANSWERS.note(found)
                     for level, line in pdisc.scan_log_lines(found, summary, searched, port):
                         _log(level, line)
                     self._json({"peers": found, "searched": summary,
@@ -1863,6 +1983,25 @@ def make_api_handler():
                                 "this_pc": _this_pc(_r("istate")),
                                 "adapters": searched,
                                 "adapters_text": lan_scan.summary(searched)})
+
+                elif path in {"/api/firewall/check", "/api/firewall/repair"}:
+                    # Peers page: is port 45781 open here; "Set up firewall"
+                    # adds the rules through the Windows administrator prompt.
+                    checker = _r("firewall_check")
+                    if checker is None:
+                        self._error("firewall check not available", 503)
+                        return
+                    if path == "/api/firewall/repair":
+                        _log("INFO", "firewall: 'Set up firewall' clicked in the WebGUI")
+                        state = checker.repair()
+                        repair = state.get("repair") or {}
+                        _log("INFO" if repair.get("status") == "done" else "WARN",
+                             f"firewall setup {repair.get('status', '?')}: {repair.get('message', '')}")
+                    else:
+                        state = checker.check()
+                    _log("INFO" if state.get("ok") else "WARN", f"firewall check: {state.get('text', '')}")
+                    publish_event({"type": "status_update"})
+                    self._json(state)
 
                 elif path == "/api/auto-start":
                     body = self._read_body()
@@ -1962,8 +2101,14 @@ def make_api_handler():
                             self._error(str(e))
                             return
                         host, port = target or (None, None)
+                        answered = getattr(e, "ping_answered", None)
+                        if answered is None and host:
+                            answered = pdisc.SCAN_ANSWERS.lookup(host=host)
                         self._json({"error": f"ping failed: {e}",
-                                    "message": pdisc.ping_failure_hint(e, host, port)}, 502)
+                                    # ping_hint: per adapter (peer_route.failure_text).
+                                    "message": getattr(e, "ping_hint", None)
+                                    or pdisc.ping_failure_hint(e, host, port, answered),
+                                    "search_answered": bool(answered)}, 502)
 
                 elif path == "/api/diagnostics":
                     istate = _r("istate")
@@ -1976,6 +2121,7 @@ def make_api_handler():
                             "clipboard_progress": mgr.progress_snapshot() if mgr else {},
                             "source": "web_gui",
                         } if istate else None,
+                        adapters=_scan_adapters(),
                     )
                     ok, problems = diag.diagnostics_ok(snapshot)
                     report = diag.format_diagnostics_report(snapshot)

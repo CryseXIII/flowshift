@@ -330,6 +330,25 @@ are moved the same way (`runtime_model.migrate_peer_identities`). An entry with
 another device ID, or a device ID that a second entry already holds, is never
 changed.
 
+Since `0.7.8-dev.5` a device that calls in (or offers an update) without being
+in the list starts a check of every entry typed in by address without device
+ID: this PC pings that address (`tray._verify_address_entries`, at most every
+2 minutes per entry, failures logged as INFO) and the pong fills in the device
+ID as above. The caller's own name or address never upgrades an entry; only
+what answers at the address the user typed in does (the same trust as an own
+connection, until secured pairing,
+[Karte 722](http://kanban.thegoodhunter.vps/tasks/722)).
+
+Update messages added in `0.7.8-dev.5` (older PCs ignore them):
+`peer_update_status` with `state: "idle"` and `declined: {code, pairing}`
+answers an offer or install request that is not taken (`not_paired` with
+`pairing` `address_entry`/`missing`, `development_version_not_allowed`,
+`not_trusted`, `no_offer`, `busy`); the sender shows it even from a device it
+has not paired. Every other status carries `trusts_sender`. The sender's
+`peer_update_install_request {version}` starts the install on the receiver
+only when the receiver's `updates.from_peers.trusted_devices` holds the
+sender's device ID (set by "Always accept updates from <PC>" there).
+
 ### Remote screen preview
 
 A live preview of the target's screen on the source while it controls the
@@ -439,6 +458,39 @@ and `display` (set by the WebGUI once the browser loaded the picture). Answer
 `{ok, steps[], image: "data:image/jpeg;base64,...", width, height,
 fps_possible, message}`; `ok` is true when capture, encoding, loopback and
 window work.
+
+### `peer_update_diagnosis` (own update state, both directions, since `0.7.8-dev.4`)
+
+Each PC sends its own update state to a paired PC (`peer_update.trusted_peer`)
+right after the hello and again whenever it changes
+(`update_diagnosis.Broadcaster`, download progress does not count). Display
+only; the receiver accepts it only from paired devices and shows it under
+Settings > Software Update > "Update state of the other PCs"
+(`GET /api/status` `peers[].update_diagnosis`).
+
+```json
+{"type": "peer_update_diagnosis", "version": "0.7.8", "variant": "usb",
+ "layout": "installed", "channel": "stable", "automatic": true, "policy": "install",
+ "state": "error", "latest_version": "0.7.9",
+ "last_check_at": "2026-11-28T18:55:00Z", "last_successful_check_at": "2026-11-28T18:55:00Z",
+ "elevated": false,
+ "error": {"code": "not_elevated", "operation": "install", "at": "2026-11-28T18:55:10Z",
+           "message": "..."},
+ "last_install": {"result": "rolled_back", "from_version": "0.7.8", "to_version": "0.7.9",
+                  "cause": "installer_failed", "finished_at": "...", "installed": false},
+ "text": "The last install failed: ..."}
+```
+
+`variant` `installed`/`usb`/`source`, `layout` `installed`/`unpacked_package`
+/`source_checkout`, `elevated` whether the runtime has administrator rights
+(else every install ends in `not_elevated`). No paths, log lines or access
+data. `update_diagnosis.validate` drops every field that is not a known value,
+a version, a time or a code (`[a-z0-9_:.-]`, 64 characters); messages are
+bounded to 200 characters, `text` to 600, control characters removed. The
+receiver words the codes it knows itself and uses `text` only for codes of a
+newer sender. Older PCs ignore the message (no `else` in their read loop) and
+send none; for a connected PC without a report the row says which version it
+runs and that `0.7.8` or newer reports its state.
 
 ### Clipboard messages (see [clipboard.md](clipboard.md))
 
@@ -632,11 +684,68 @@ also to `reply_port` on the same host, which the firewall rule for UDP
 45781 lets in; the discovery listener hands it to the running scan):
 ```json
 { "type": "discover_reply", "device_id": "b5c6d7e8", "display_name": "Surface-Viktor",
-  "port": 45781, "screen": { ... } }
+  "port": 45781, "screen": { ... }, "version": "0.7.8-dev.1", "variant": "usb" }
 ```
-`/api/peers/scan` returns `peers` (with `adapter`), `adapters` (per adapter
+`version` and `variant` (`installed`, `usb` = last install or update from a
+USB package, `source` = not the official install folder) exist since
+`0.7.8-dev.1`; older PCs send neither, the scan reports `""` and the Peers
+page shows "unknown (older version)". Odd values are dropped
+(`lan_scan.clean_version` / `clean_variant`).
+
+Since `0.7.8-dev.2` a unicast target inside an adapter's network is asked
+from that adapter's socket (from each of them when two adapters lead into
+the same network, e.g. WLAN and WireGuard), the others from the unbound
+socket. Each found device carries `local_address` (own address its first
+answer came in on; for the unbound socket the route source of a UDP
+`connect`) and `answered_on` (`[{ "address", "adapter" }]`). The runtime keeps
+these per device (`peer_route.ScanAnswers`, 6 h) and binds every TCP dial to
+that peer (link, ping, update channel, clipboard data channel) to an own
+address in the order of `peer_route.bind_order`: the address of a running
+link, the newer of the remembered way (`peer["route"]`: `local_address`,
+`adapter`, `host`, `port`, `at`) and the search answer, the other adapters
+into the peer's network (non-VPN first); `""` (Windows chooses) only when at
+most one adapter leads there. The first working way is stored in
+`peer["route"]`; the order is rebuilt on every connection.
+
+`/api/peers/scan` returns `peers` (with `adapter`, `via`, `local_address`,
+`answered_on`, `version`, `variant`, `known`, `known_as`), `adapters` (per adapter
 `name`, `address`, `prefix`, `broadcast`, `mask_known`, `status` `sent`,
-`point_to_point` or `failed`) and `adapters_text`.
+`point_to_point` or `failed`) and `adapters_text`. `via` is `broadcast` when
+an adapter socket got the answer (then `local_address` is that adapter's own
+address), else the way of the asked address. `known` marks PCs that are in
+the list already (by device ID or address, `known_as` is their name); the
+Peers page shows "Already added" for them instead of Add, and
+`/api/peers/add` refuses a device ID that is in the list already (409).
+Every scan notes its answers for six hours (`peer_discovery.SCAN_ANSWERS`):
+a ping or connection to such a PC that gets no answer says "answered the
+network search, but does not accept the connection on TCP port 45781:
+Windows Firewall on that PC most likely blocks it" instead of "the PC is
+off" (ping `message`, `search_answered`; Peers page connection column,
+status `peers[].reach.blocked`).
+
+Two own adapters into the same network (BOOK-Viktor 28.11.: WLAN
+192.168.8.127/24 and WireGuard 192.168.8.201/24): the connector, the ping,
+the update channel and the clipboard data channel bind the TCP socket to
+each own address of that network in turn (`peer_route.bind_order`, see
+above; one implementation for both tasks). Before, Windows picked the route
+(often WireGuard), the other PC answered into the LAN and every connect
+timed out although the UDP search worked. Log lines name the adapter
+(`connect to 192.168.8.18:45781 (LAN) over WLAN (192.168.8.127) failed ...`;
+`from <address>` when the adapter name is unknown). The firewall is named
+only when no adapter got any answer (all timeouts); with a search answer the
+text then says the UDP search gets through but TCP does not.
+
+Windows Firewall of this PC (`firewall_rules`, since `0.7.8-dev.1`): five
+seconds after start the runtime reads the inbound rules (no admin rights)
+and logs whether TCP and UDP 45781 are open in the Domain, Private and Public
+profile and whether a block rule for FlowShift's Python wins.
+`GET /api/firewall` (also `firewall` in `GET /api/peers`) gives the state,
+`POST /api/firewall/check` checks again, `POST /api/firewall/repair` adds
+`FlowShift (TCP)` and `FlowShift (UDP)` for all profiles (the same rules as
+the installer) and switches off (does not delete) block rules for
+FlowShift's Python; the runtime runs that through the Windows administrator
+prompt when it is not elevated (`repair.status` `done`, `cancelled`,
+`failed`).
 
 A peer typed in by address has the identity `endpoint:<host>:<port>` until
 it answers a ping or a link hello; then its `device_id`, `screen` and name

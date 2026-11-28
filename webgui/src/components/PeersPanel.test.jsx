@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import PeersPanel, { EMPTY_SCAN_HINT, reachText } from './PeersPanel.jsx'
+import PeersPanel, { EMPTY_SCAN_HINT, reachText, versionText } from './PeersPanel.jsx'
 import * as api from '../api.js'
 
 vi.mock('../api.js', () => ({
@@ -13,6 +13,8 @@ vi.mock('../api.js', () => ({
   pingPeer: vi.fn(),
   acceptPairRequest: vi.fn(),
   dismissPairRequest: vi.fn(),
+  checkFirewall: vi.fn(),
+  repairFirewall: vi.fn(),
 }))
 
 const THIS_PC = {
@@ -123,5 +125,47 @@ describe('PeersPanel connection column', () => {
     expect(reachText({ connected: true, remote: ['100.101.7.9', 45781], reach: {} })).toBe('Connected via 100.101.7.9:45781.')
     expect(reachText({ connected: false, reach: {} })).toBe('Not connected.')
     expect(reachText(null)).toBe('')
+  })
+
+  it('names the own adapter the link runs over', () => {
+    expect(reachText({ connected: true, remote: ['192.168.8.18', 45781], way: { adapter: 'WLAN (192.168.8.127)' }, reach: {} }))
+      .toBe('Connected via 192.168.8.18:45781 over WLAN (192.168.8.127).')
+    expect(reachText({ connected: false, reach: { last_ok: { host: '192.168.8.18', port: 45781, via: 'lan', at: 1764230400, adapter: 'WLAN (192.168.8.127)' } } }))
+      .toContain('via 192.168.8.18:45781 (LAN) over WLAN (192.168.8.127)')
+  })
+})
+
+describe('PeersPanel search list and firewall (Viktor 28.11.)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    api.getSettings.mockResolvedValue({ peers: [{ name: 'Laptop', host: '192.168.8.18', port: 45781, device_id: 'lap' }] })
+    api.getPeers.mockResolvedValue({ ok: true, peers: [], pair_requests: [] })
+  })
+
+  it('shows version and variant and marks a PC that is in the list already', async () => {
+    api.scanNetwork.mockResolvedValue({ peers: [
+      { name: 'LAPTOP-K85O4NIN', host: '192.168.8.18', port: 45781, device_id: 'lap', via: 'broadcast', version: '', known: true, known_as: 'Laptop' },
+      { name: 'NEW-PC', host: '192.168.8.30', port: 45781, device_id: 'new', via: 'broadcast', version: '0.7.8-dev.1', variant: 'usb', known: false },
+    ] })
+    render(<PeersPanel status={{}} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Scan Network/ }))
+    expect(await screen.findByTestId('discovered-known')).toHaveTextContent('Already added as Laptop')
+    const versions = screen.getAllByTestId('discovered-version').map((c) => c.textContent)
+    expect(versions).toEqual(['unknown (older version)', '0.7.8-dev.1 (USB package)'])
+    expect(screen.getAllByRole('button', { name: /^Add$/ })).toHaveLength(1)
+    expect(versionText({ version: '0.7.8', variant: 'installed' })).toBe('0.7.8 (installed)')
+  })
+
+  it('offers Set up firewall when the port is closed and shows the result', async () => {
+    api.getPeers.mockResolvedValue({ ok: true, peers: [], pair_requests: [],
+      firewall: { supported: true, checked: true, ok: false, text: 'Windows Firewall on this PC blocks other PCs: TCP port 45781 is not open in the Public profile.' } })
+    api.repairFirewall.mockResolvedValue({ supported: true, checked: true, ok: true,
+      text: 'Windows Firewall lets other PCs reach FlowShift.', repair: { status: 'done', message: 'Firewall rules for FlowShift added (TCP and UDP, all network profiles).' } })
+    render(<PeersPanel status={{}} />)
+    expect(await screen.findByTestId('firewall-blocked')).toHaveTextContent('TCP port 45781 is not open in the Public profile')
+    fireEvent.click(screen.getByRole('button', { name: /Set up firewall/ }))
+    expect(await screen.findByTestId('firewall-repair')).toHaveTextContent('Firewall rules for FlowShift added')
+    expect(screen.queryByTestId('firewall-blocked')).toBeNull()
+    expect(screen.getByTestId('firewall-ok')).toHaveTextContent('lets other PCs reach FlowShift')
   })
 })

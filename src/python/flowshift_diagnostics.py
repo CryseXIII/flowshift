@@ -14,6 +14,7 @@ import socket
 import sys
 
 import clipboard_model as cbm
+import peer_route
 import version
 from runtime_model import recv_msg, send_msg
 
@@ -194,7 +195,9 @@ def _runtime_status_fields(runtime_state):
     }
 
 
-def collect_environment_snapshot(config=None, runtime_state=None):
+def collect_environment_snapshot(config=None, runtime_state=None, adapters=None):
+    """Environment facts for Diagnostics; ``adapters`` (own IPv4 adapters, ``lan_scan``
+    rows) add the network section and the hint for two adapters in one network."""
     cfg = _coerce_dict(config) if config is not None else _safe_json_load(CONFIG_FILE)
     cb_cfg = cbm.clipboard_settings(cfg)
     runtime = _runtime_status_fields(runtime_state)
@@ -268,6 +271,14 @@ def collect_environment_snapshot(config=None, runtime_state=None):
         "session": runtime["session"],
         "runtime_error": runtime["runtime_error"],
     }
+    if adapters is not None:
+        try:
+            own = peer_route.own_adapters(adapters)
+            snapshot["network_adapters"] = own
+            snapshot["network_hints"] = peer_route.same_network_hints(own)
+        except Exception:
+            snapshot["network_adapters"] = []
+            snapshot["network_hints"] = []
     return snapshot
 
 
@@ -305,6 +316,8 @@ def _diagnostics_hints(snapshot):
         hints.append("Runtime control socket not reachable; showing offline snapshot.")
     if snapshot.get("clipboard_enabled") and snapshot.get("free_disk_bytes_clipboard_root") is not None:
         hints.append("Clipboard storage has measurable free disk space.")
+    # Two adapters into the same network (WLAN and WireGuard at home, Viktor 28.11.).
+    hints.extend(str(h) for h in snapshot.get("network_hints") or [])
     return hints
 
 
@@ -394,6 +407,17 @@ def format_diagnostics_report(snapshot):
     lines.append("Storage")
     lines.append(_line("free_disk_bytes_clipboard_root", _fmt_bytes(snapshot.get("free_disk_bytes_clipboard_root"))))
     lines.append("")
+
+    if snapshot.get("network_adapters") is not None:
+        lines.append("Network")
+        adapters = snapshot.get("network_adapters") or []
+        for adapter in adapters:
+            kind = " VPN" if adapter.get("vpn") else ""
+            lines.append(_line(adapter.get("name") or "adapter",
+                               f"{adapter.get('address')}/{adapter.get('prefix')}{kind}"))
+        if not adapters:
+            lines.append(_line("adapters", "none found"))
+        lines.append("")
 
     lines.append("Dependencies")
     pillow = f"available={_fmt_bool(snapshot.get('pillow_available'))}"

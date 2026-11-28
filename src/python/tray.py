@@ -45,15 +45,18 @@ import action_handlers
 import hotkey_status as hks
 import input_trigger as it
 import lan_scan
+import firewall_rules
 import autostart
 import wheel_gesture as wg
 import update_credentials
+import update_diagnosis
 import update_handoff
 import usb_package
 import peer_update
 import peer_discovery
 import peer_discovery as pdisc
 import peer_reach
+import peer_route
 import preview_capture
 import preview_stream as pstream
 import preview_window
@@ -2401,13 +2404,10 @@ def _clip_open_channel(identity, hello, timeout):
     host, port = endpoint
 
     def _connect(connect_timeout):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(min(10.0, float(connect_timeout)))
-        try:
-            sock.connect((host, port))
-        except BaseException:
-            sock.close()
-            raise
+        # Out of the adapter of the running link (peer_route, Viktor 28.11.).
+        peer = find_config_peer_by_token(identity) or {}
+        sock = _dial_peer(peer, host, port, min(10.0, float(connect_timeout)),
+                          first=_link_local_address(identity))[0]
         _set_tcp_nodelay(sock)
         return sock
 
@@ -2574,6 +2574,64 @@ def _update_status_event(_snapshot):
         web_api.publish_event({"type": "status_update"})
     except Exception:
         pass
+    if isinstance(_snapshot, dict):
+        _broadcast_update_diagnosis(_snapshot)
+
+
+# ── Update state for the paired PCs (update_diagnosis.py, Viktor 28.11.) ───
+# Each PC tells the paired PCs it is connected to how its own updates stand,
+# so nobody has to walk to the other PC to read its Software Update page.
+_remote_update_diagnoses = update_diagnosis.RemoteDiagnoses()
+_update_diagnosis_broadcaster = update_diagnosis.Broadcaster()
+
+
+def _local_update_diagnosis(snapshot=None):
+    manager = _update_manager
+    if snapshot is None:
+        if manager is None:
+            return None
+        try:
+            snapshot = manager.snapshot()
+        except Exception:
+            return None
+    with istate.lock:
+        settings = config_store.normalize_updates(istate.config.get("updates"))
+    return update_diagnosis.build(
+        snapshot, app_version=version.APP_VERSION, variant=install_variant(),
+        settings=settings, layout=snapshot.get("runtime_layout") or update_diagnosis.LAYOUT_INSTALLED)
+
+
+def _paired_link_identities():
+    with istate.lock:
+        identities = [link["identity"] for link in istate.peers.values()
+                      if link.get("inbound") or link.get("outbound")]
+    peers, own = _configured_peers(), _own_device_id()
+    return [ident for ident in identities if peer_update.trusted_peer(peers, ident, own) is not None]
+
+
+def _send_update_diagnosis(identity, msg=None):
+    msg = msg or _local_update_diagnosis()
+    if msg is None:
+        return
+    try:
+        _clip_send(identity, msg)
+    except Exception as e:
+        log("DEBUG", f"update diagnosis not sent to {identity}: {e!r}")
+
+
+def _broadcast_update_diagnosis(snapshot):
+    """Send the changed update state to every connected paired PC (own thread)."""
+    try:
+        msg = _local_update_diagnosis(snapshot)
+    except Exception:
+        return
+    if msg is None or not _update_diagnosis_broadcaster.changed(msg):
+        return
+
+    def send_all():
+        for identity in _paired_link_identities():
+            _send_update_diagnosis(identity, msg)
+    threading.Thread(target=send_all, name="FlowShiftUpdateDiagnosis", daemon=True).start()
 
 
 def _critical_update_readiness():
@@ -2601,6 +2659,7 @@ def _init_update_manager():
         channel_getter=lambda: config_store.normalize_updates(
             istate.config.get("updates"))["channel"],
         token_provider=update_credentials.token_provider(_update_credentials),
+        elevation_check=update_handoff.is_elevated,
     )
     log("INFO", f"update manager initialized state={_update_manager.snapshot()['state']} "
                 f"data_dir={data_dir}")
@@ -2659,7 +2718,11 @@ def _open_peer_update_channel(peer, hello):
     endpoint = peer_update.peer_endpoint(peer)
     if endpoint is None:
         raise peer_update.PeerPackageError("no_address", "The device has no address in the device list.")
-    channel = peer_update.open_socket_channel(endpoint, hello)
+    # Same adapter as the link to that PC (or the way that worked last).
+    first = _link_local_address(peer_identity(peer)) if isinstance(peer, dict) else ""
+    channel = peer_update.open_socket_channel(
+        endpoint, hello,
+        connect=lambda ep, timeout: _dial_peer(peer, ep[0], ep[1], timeout, first=first)[0])
     _set_tcp_nodelay(channel._sock)
     return channel
 
@@ -2700,6 +2763,7 @@ def _init_peer_update():
         notify=lambda title, text: notify_user(title, text, key=f"peer-update-monitor:{title}"),
         log=log,
         on_change=lambda: _update_status_event(None),
+        local_name=_local_device_label,
     )
     data_dir = _resolve_update_data_dir()
     development = is_development_mode(_update_runtime_root())
@@ -2721,6 +2785,7 @@ def _init_peer_update():
         release=_release_update_maintenance,
         shutdown_callback=lambda: request_shutdown("peer-update-handoff"),
         report=_send_peer_update_status,
+        pairing_hint=_peer_pairing_hint,
         notify=lambda title, text: notify_user(title, text, key=f"peer-update:{title}"),
         log=log,
         status_callback=lambda: _update_status_event(None),
@@ -2749,8 +2814,91 @@ def _offer_peer_update(identity, remote_version, name):
             log("INFO", f"peer update: offered {msg['version']} to {name} (runs {remote_version})")
         except Exception as exc:
             log("INFO", f"peer update: offer to {name} not sent: {exc!r}")
+            return
+        if _peer_update_monitor is not None:
+            # A receiver of 0.7.8-dev.5 or newer answers every offer; silence
+            # is shown as "no answer" with the likely causes.
+            _peer_update_monitor.on_offer_sent(identity, name, msg["version"])
 
     threading.Thread(target=send_offer, name="FlowShiftPeerUpdateOffer", daemon=True).start()
+
+
+def _local_device_label():
+    with istate.lock:
+        name = str(istate.config.get("device_name", "") or "").strip()
+    return name or os.environ.get("COMPUTERNAME", "") or "this PC"
+
+
+def request_peer_install(identity):
+    """Sender: "Install update on <PC> now" (Dashboard). Only possible when
+    that PC allowed updates from this one; returns ``(ok, status)``."""
+    monitor = _peer_update_monitor
+    if monitor is None or not isinstance(identity, str) or not identity:
+        return False, "not_available"
+    view = monitor.view(identity)
+    if not view:
+        return False, "no_update"
+    if not view.get("remote_install"):
+        return False, "not_allowed_there" if not view.get("trusts_sender") else "not_possible_now"
+    try:
+        _clip_send(identity, {"type": peer_update.T_INSTALL_REQUEST, "version": version.APP_VERSION})
+    except Exception as exc:
+        log("INFO", f"peer update: install request to {identity} not sent: {exc!r}")
+        return False, "not_connected"
+    monitor.install_requested(identity)
+    return True, "requested"
+
+
+def _peer_pairing_hint(identity):
+    """Receiver: why a device that offered is not paired here. An entry typed
+    in by address without device ID may be it (it confirms itself at the next
+    connection or ping); otherwise the device is not in the list at all."""
+    peers = _configured_peers()
+    if any(not str(peer.get("device_id") or "").strip() and str(peer.get("host") or "").strip()
+           for peer in peers):
+        _verify_address_entries(identity)
+        return peer_update.PAIRING_ADDRESS_ENTRY
+    return peer_update.PAIRING_MISSING
+
+
+# Address entries (typed in, no device ID yet) whose address was checked lately.
+_address_checks = {}
+_address_checks_lock = threading.Lock()
+ADDRESS_CHECK_INTERVAL = 120.0
+
+
+def _verify_address_entries(identity):
+    """A device that is not in the list called in while an entry typed in by
+    address has no device ID yet: ping that address. When it answers with
+    the caller's device ID, the entry takes it (``ping_peer`` ->
+    ``rm.learn_peer_device``), exactly as after an own connection to that
+    address. The caller's own claims (name, address) never upgrade an entry:
+    only what answers at the address the user typed in (no loss of safety
+    against today's rule, Karte 722 replaces it with secured pairing)."""
+    if not isinstance(identity, str) or not identity.startswith("device:"):
+        return
+    now = time.monotonic()
+    targets = []
+    with _address_checks_lock:
+        for peer in _configured_peers():
+            if str(peer.get("device_id") or "").strip() or not str(peer.get("host") or "").strip():
+                continue
+            ref = peer_identity(peer)
+            if now - _address_checks.get(ref, -ADDRESS_CHECK_INTERVAL) < ADDRESS_CHECK_INTERVAL:
+                continue
+            _address_checks[ref] = now
+            targets.append(ref)
+    if not targets:
+        return
+
+    def check():
+        for ref in targets:
+            try:
+                ping_peer(ref, quiet=True)
+            except Exception:
+                pass
+
+    threading.Thread(target=check, name="FlowShiftAddressCheck", daemon=True).start()
 
 
 def _capture_clipboard_sequence(sequence):
@@ -4544,6 +4692,10 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
                 log("INFO", f"pair request from {request['name']} {request['host']}:{request['port']} "
                             f"device_id={request['device_id'] or '-'} (not in this PC's list)")
                 web_api.publish_event({"type": "status_update"})
+            if remote_device_id and peer_update.trusted_peer(
+                    _configured_peers(), identity, _own_device_id()) is None:
+                # Maybe the entry typed in by address: ask that address itself.
+                _verify_address_entries(identity)
         # Versions are compared at the handshake, not at the screen edge.
         if _peer_update_monitor is not None:
             _peer_update_monitor.on_link(identity, name, remote_version["app_version"], link_mode)
@@ -4552,6 +4704,9 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
             # After an update from that PC: tell it how it ended.
             _peer_update.on_peer_linked(identity, peer_update.trusted_peer(
                 _configured_peers(), identity, _own_device_id()))
+        if peer_update.trusted_peer(_configured_peers(), identity, _own_device_id()) is not None:
+            # How this PC's own updates stand, for that PC's Software Update page.
+            _send_update_diagnosis(identity)
 
         # Read loop: timeout-tolerant, checks shutdown regularly.
         while not _shutdown_event.is_set() and not (stop_event and stop_event.is_set()):
@@ -4639,11 +4794,28 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
                 if _peer_update is not None:
                     _peer_update.on_offer(identity, peer_update.trusted_peer(
                         _configured_peers(), identity, _own_device_id()), msg)
+            elif msg.get("type") == peer_update.T_INSTALL_REQUEST:
+                # "Install now" from the PC that offered the update; obeyed
+                # only when updates from that device are allowed here.
+                if _peer_update is not None:
+                    _peer_update.on_install_request(identity, peer_update.trusted_peer(
+                        _configured_peers(), identity, _own_device_id()), msg)
             elif msg.get("type") == peer_update.T_STATUS:
-                # Step of the update this PC offered; only from paired devices.
-                if _peer_update_monitor is not None and peer_update.trusted_peer(
-                        _configured_peers(), identity, _own_device_id()) is not None:
+                # Step of the update this PC offered; only from paired devices,
+                # except the plain "declined" answer (code only, display only):
+                # it says which click is missing on the other PC.
+                if _peer_update_monitor is not None and (peer_update.trusted_peer(
+                        _configured_peers(), identity, _own_device_id()) is not None
+                        or peer_update.is_decline_only(msg)):
                     _peer_update_monitor.on_status(identity, name, msg)
+            elif msg.get("type") == update_diagnosis.T_DIAGNOSIS:
+                # That PC's own update state (display only); only from paired devices.
+                if peer_update.trusted_peer(
+                        _configured_peers(), identity, _own_device_id()) is not None:
+                    if _remote_update_diagnoses.on_message(identity, msg):
+                        log("INFO", f"update state of {name}: "
+                                    f"{update_diagnosis.describe(update_diagnosis.validate(msg)) or 'no problem'}")
+                        web_api.publish_event({"type": "status_update"})
             elif msg.get("type") in rprev.MESSAGE_TYPES or msg.get("type") in pstream.MESSAGE_TYPES:
                 _handle_preview_message(identity, conn, name, msg, {
                     "identity": identity,
@@ -4994,6 +5166,9 @@ def discovery_thread():
                 "display_name": istate.config.get("device_name", ""),
                 "port": port,
                 "screen": get_virtual_screen_spec(),
+                # The search list shows what runs here without a connection.
+                "version": version.APP_VERSION,
+                "variant": install_variant(),
             }
             payload = json.dumps(reply).encode("utf-8")
             for target in lan_scan.reply_targets(addr, req):
@@ -5006,6 +5181,61 @@ def discovery_thread():
         log("ERROR", f"discovery listener failed on port {port}")
     finally:
         srv.close()
+
+
+_install_variant_cache = []
+
+
+def install_variant():
+    """``source`` (not the official install folder), ``usb`` or ``installed``.
+
+    ``usb``: the last install or update came from a USB package
+    (``install_source`` in ``install_state.json``, written by the installer
+    since ``0.7.8-dev.1``).
+    """
+    if _install_variant_cache:
+        return _install_variant_cache[0]
+    variant = "installed"
+    try:
+        runtime_root = _update_runtime_root()
+        if is_development_mode(runtime_root):
+            variant = "source"
+        else:
+            path = _resolve_update_data_dir() / "install_state.json"
+            with open(path, "r", encoding="utf-8-sig") as f:
+                state = json.load(f)
+            if isinstance(state, dict) and str(state.get("install_source") or "").lower() == "usb":
+                variant = "usb"
+    except Exception:
+        pass
+    _install_variant_cache.append(variant)
+    return variant
+
+
+_firewall_check = firewall_rules.FirewallCheck(
+    port=lambda: int(istate.config.get("port", 45781) or 45781))
+
+
+def _startup_firewall_check():
+    """Once after start: say in the log (and on the Peers page) when the port is closed."""
+    if os.name != "nt":
+        return
+    time.sleep(5.0)
+    try:
+        state = _firewall_check.check()
+    except Exception as e:
+        log("WARN", f"firewall check failed: {e!r}")
+        return
+    if not state.get("checked"):
+        log("WARN", f"firewall check: {state.get('text') or state.get('reason')}")
+    elif state.get("ok"):
+        log("INFO", f"firewall check: {state.get('text')}")
+    else:
+        log("WARN", f"firewall check: {state.get('text')}")
+    try:
+        web_api.publish_event({"type": "status_update"})
+    except Exception:
+        pass
 
 
 def peer_token(peer):
@@ -5048,6 +5278,8 @@ def find_config_peer_by_token(token):
 
 
 _peer_reach = peer_reach.ReachTracker()
+# Own address the search answer of each PC came in on (peer_route, Viktor 28.11.).
+_scan_answers = peer_route.ScanAnswers()
 _tailscale_cache = {"at": 0.0, "status": None}
 _tailscale_cache_lock = threading.Lock()
 TAILSCALE_CACHE_SECONDS = 60.0
@@ -5097,24 +5329,157 @@ def _peer_connect_candidates(peer):
             yield tagged(row)
 
 
+# Own address a connection to a host worked from, in memory only; covers
+# peers without a stored ``route`` (typed-in address). _peer_bind_order.
+_source_hints = {}
+_source_hints_lock = threading.Lock()
+
+
+def _note_source_hint(row):
+    if row.get("bind"):
+        with _source_hints_lock:
+            _source_hints[row["host"].lower()] = row["bind"]
+
+
+def _open_peer_socket(host, port, timeout, bind=""):
+    """TCP connection to ``host``:``port``, from the own address ``bind`` when given."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout)
+        if bind:
+            # Windows sends from the adapter that owns the bound address.
+            s.bind((bind, 0))
+        s.connect((host, port))
+    except Exception:
+        _safe_close(s)
+        raise
+    return s
+
+
+def _route_adapters():
+    """Own IPv4 adapters for choosing the way to a peer (cached by get_local_ipv4_networks)."""
+    try:
+        return peer_route.own_adapters(get_local_ipv4_networks())
+    except Exception:
+        return []
+
+
+def note_scan_answers(found):
+    """The Web API hands every scan result here: own address per found PC."""
+    _scan_answers.note(found)
+
+
+def _peer_scan_answer(peer):
+    """Newest search answer of ``peer``: own store (``answered_on``) or the
+    one of the blocked-connection text (``peer_discovery.SCAN_ANSWERS``)."""
+    if not isinstance(peer, dict):
+        return None
+    hits = [_scan_answers.lookup(peer.get("device_id"), peer.get("host")),
+            pdisc.SCAN_ANSWERS.lookup(host=peer.get("host"), device_id=peer.get("device_id"))]
+    hits = [h for h in hits if h]
+    return max(hits, key=lambda h: h.get("at", 0)) if hits else None
+
+
+def _peer_bind_order(peer, host, adapters, first=""):
+    """Own addresses to dial ``host`` of ``peer`` from (``""`` = Windows chooses).
+
+    ``first`` (the local address of a running link to that PC), then the
+    newer of the way that worked last and the adapter the search answer came
+    in on, then the older one, then the other adapters into that network.
+    Rebuilt for every connection, so a way this PC no longer has is skipped.
+    """
+    way = peer_route.remembered_way(peer) if isinstance(peer, dict) else None
+    answer = _peer_scan_answer(peer)
+    remembered = [way["local_address"]] if way and way["local_address"] else []
+    searched = []
+    if answer:
+        searched = [answer.get("local_address")] + [a.get("address") for a in answer.get("answered_on") or ()]
+    if answer and way and answer.get("at", 0) > way.get("at", 0):
+        preferred = searched + remembered
+    else:
+        preferred = remembered + searched
+    with _source_hints_lock:
+        hint = _source_hints.get(str(host).lower(), "")
+    return peer_route.bind_order(host, adapters, [first] + preferred + [hint])
+
+
+def _peer_connect_ways(peer, adapters):
+    """Every candidate address once per own address to bind it to (``row["bind"]``, ``row["way"]``)."""
+    for row in _peer_connect_candidates(peer):
+        for bind in _peer_bind_order(peer, row["host"], adapters):
+            item = dict(row)
+            if bind:
+                item["bind"] = bind
+                item["way"] = peer_route.adapter_label(bind, adapters)
+            yield item
+
+
+def _dial_peer(peer, host, port, timeout, first=""):
+    """TCP connection to ``host`` over the way of the peer (bound socket), trying each way.
+
+    Used by ping, the update from a connected PC and the clipboard data
+    channel, so they take the same adapter as the link (Viktor 28.11.).
+    Returns ``(sock, bind, tried)``; raises the last error with ``tried``
+    (``{"host", "port", "bind", "way", "reason"}``) on ``exc.peer_tried``.
+    """
+    adapters = _route_adapters()
+    tried = []
+    last = None
+    for bind in _peer_bind_order(peer, host, adapters, first=first):
+        try:
+            sock = _open_peer_socket(host, port, timeout, bind)
+            if bind:
+                _note_source_hint({"host": host, "bind": bind})
+            return sock, bind, tried
+        except Exception as e:
+            last = e
+            tried.append({"host": host, "port": port, "via": peer_reach.classify_via(host),
+                          "bind": bind, "way": peer_route.adapter_label(bind, adapters) if bind else "",
+                          "reason": peer_reach.reason_code(e)})
+    if last is None:
+        last = OSError(f"no way to {host}")
+    try:
+        last.peer_tried = tried
+    except Exception:
+        pass
+    raise last
+
+
+def _link_local_address(identity):
+    """Own address of the running link to ``identity`` (``""`` without a link)."""
+    try:
+        slot = _slot_for_send(find_link_by_identity(identity))
+        conn = slot.get("conn") if isinstance(slot, dict) else None
+        address = conn.getsockname()[0] if conn is not None else ""
+        return address if address and address != "0.0.0.0" else ""
+    except Exception:
+        return ""
+
+
 def _remember_peer_address(token, row):
-    """Store the address a connection worked over in the peer entry (saved on change)."""
+    """Store the address and own adapter a connection worked over in the peer entry (saved on change)."""
     try:
         with istate.lock:
             for peer in istate.config.get("peers", []) or []:
                 if isinstance(peer, dict) and peer_identity(peer) == token:
                     changed = peer_reach.remember_address(peer, row["host"], row["port"],
                                                           row.get("via"))
+                    way_changed = peer_route.remember_way(peer, row.get("bind") or "",
+                                                          row.get("way") or "", row["host"],
+                                                          row["port"])
                     break
             else:
                 return False
-            if changed:
+            if changed or way_changed:
                 save_config(istate.config)
         if changed:
             log("INFO", f"peer {token}: address {row['host']}:{row['port']} "
                         f"({peer_reach.via_label(row.get('via') or peer_reach.classify_via(row['host']))}) "
                         "remembered for the next connection")
-        return changed
+        if way_changed and row.get("bind"):
+            log("INFO", f"peer {token}: way over {row.get('way') or row['bind']} remembered, "
+                        "checked again on every connection")
+        return changed or way_changed
     except Exception as e:
         log("WARN", f"peer address {row.get('host')} not stored: {e!r}")
         return False
@@ -5125,9 +5490,9 @@ def _connect_peer_address(token, name, row, stop_event):
     host, port = row["host"], row["port"]
     s = None
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.settimeout(3.0)
-        s.connect((host, port))
+        # Out of the adapter the search answer came in on (or the one that
+        # worked last), not the one Windows prefers (BOOK-Viktor 28.11.).
+        s = _open_peer_socket(host, port, 3.0, row.get("bind") or "")
         _set_tcp_nodelay(s)
     except Exception as e:
         # First failure of a streak and a summary every few minutes, not one
@@ -5137,9 +5502,18 @@ def _connect_peer_address(token, name, row, stop_event):
         if s is not None:
             _safe_close(s)
         return False
+    if not row.get("bind"):
+        # Windows chose the adapter: name it on the Peers page and try it first next time.
+        try:
+            local = s.getsockname()[0]
+            if local and local != "0.0.0.0":
+                row = dict(row, bind=local, way=peer_route.adapter_label(local, _route_adapters()))
+        except Exception:
+            pass
     try:
         for level, text in _peer_reach.connected(token, name, row):
             log(level, text)
+        _note_source_hint(row)
         _remember_peer_address(token, row)
         web_api.publish_event({"type": "status_update"})
         peer_handler(s, (host, port), False, dial_host=host, dial_port=port,
@@ -5152,10 +5526,37 @@ def _connect_peer_address(token, name, row, stop_event):
     return True
 
 
+def _peer_way_view(identity, peer, connected):
+    """``{"local_address", "adapter", "remembered"}`` for the Peers page (never raises)."""
+    try:
+        adapters = _route_adapters()
+        local = _link_local_address(identity) if connected else ""
+        way = peer_route.remembered_way(peer)
+        return {"local_address": local,
+                "adapter": peer_route.adapter_label(local, adapters) if local else "",
+                "remembered": way}
+    except Exception:
+        return None
+
+
 def peer_reach_snapshot(token):
     """Last working address and why the peer is not connected now (Peers page)."""
     snap = _peer_reach.snapshot(token)
     snap["text"] = _peer_reach.sentence(token)
+    peer = find_config_peer_by_token(token) or {}
+    answered = pdisc.SCAN_ANSWERS.lookup(host=peer.get("host"), device_id=peer.get("device_id"))
+    if answered:
+        snap["search"] = answered
+        failure = snap.get("failure") or {}
+        blocked = pdisc.reach_blocked_text(failure.get("tried"), peer.get("name") or answered.get("name"),
+                                           answered.get("host") or peer.get("host"),
+                                           peer.get("port") or answered.get("port"), answered)
+        if blocked:
+            # Search answered, connection gets no answer: not "the PC is off".
+            snap["text"] = (f"Not connected since "
+                            f"{time.strftime('%H:%M:%S', time.localtime(snap.get('failing_since') or failure.get('at') or time.time()))}: "
+                            f"{blocked}")
+            snap["blocked"] = True
     return snap
 
 
@@ -5178,9 +5579,12 @@ def connect_one(token, stop_event):
             return
         name = peer.get("name", peer.get("host", "peer"))
         # Every known address of this PC in turn (last working, typed in,
-        # remembered, Tailscale device of the same name); one try each.
+        # remembered, Tailscale device of the same name), each from every own
+        # adapter into its network (the way that worked or the search answer
+        # came in on first, peer_route); one try each.
         tried = []
-        for row in _peer_connect_candidates(peer):
+        adapters = _route_adapters()
+        for row in _peer_connect_ways(peer, adapters):
             if _shutdown_event.is_set() or stop_event.is_set():
                 break
             tried.append(row)
@@ -5188,7 +5592,10 @@ def connect_one(token, stop_event):
                 tried = []
                 break
         if tried:
-            _peer_reach.round_failed(token, name, tried)
+            answer = _peer_scan_answer(peer)
+            port = int(peer.get("port", 45781) or 45781)
+            _peer_reach.round_failed(token, name, tried, text=lambda parts: peer_route.failure_text(
+                parts, adapters, answer, port))
         # Backoff, but stay responsive to shutdown and stop.
         end = time.monotonic() + 5.0
         while time.monotonic() < end:
@@ -5251,7 +5658,9 @@ def connect_to_peers():
             break
 
 
-def ping_peer(peer_ref):
+def ping_peer(peer_ref, quiet=False):
+    """``quiet``: a background check (``_verify_address_entries``) logs a
+    failure as INFO instead of ERROR."""
     reload_config_if_changed()
     peer = find_config_peer(peer_ref)
     if not peer:
@@ -5268,11 +5677,19 @@ def ping_peer(peer_ref):
     log("INFO", f"ping start {local_name} -> {peer.get('name', host)} {host}:{port}")
     sock = None
     started = time.monotonic()
+    bind = ""
     try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(4.0)
-        sock.connect((host, port))
-        log("DEBUG", f"ping tcp connect ok -> {peer.get('name', host)} {host}:{port}")
+        # Same way as the link: the adapter the search answer came in on or
+        # that worked last first, then the other adapters (Viktor 28.11.).
+        sock, bind, _tried = _dial_peer(peer, host, port, 4.0, first=_link_local_address(peer_identity(peer)))
+        if not bind:
+            try:
+                bind = sock.getsockname()[0]
+            except Exception:
+                bind = ""
+        way = peer_route.adapter_label(bind, _route_adapters()) if bind else ""
+        log("DEBUG", f"ping tcp connect ok -> {peer.get('name', host)} {host}:{port}"
+                     + (f" over {way}" if way else ""))
         send_msg(sock, build_local_hello("ping"))
         log("DEBUG", f"ping sent -> {peer.get('name', host)} {host}:{port} screen={format_screen_spec(local_screen)}")
         reply = recv_msg(sock)
@@ -5293,12 +5710,25 @@ def ping_peer(peer_ref):
             "port": port,
             "rtt_ms": rtt_ms,
             "reply": reply,
+            # Own adapter the ping went out of (Peers page: "over WLAN (192.168.8.127)").
+            "local_address": bind,
+            "adapter": way,
         }
     except Exception as e:
-        log("ERROR", f"ping failed -> {peer.get('name', host)} {host}:{port}: {e}")
+        tried = getattr(e, "peer_tried", None) or []
+        log("INFO" if quiet else "ERROR", f"ping failed -> {peer.get('name', host)} {host}:{port}: {e}"
+                     + (f" (tried over {len(tried)} adapter(s))" if len(tried) > 1 else ""))
         try:
-            # The Web API names the likely cause (peer_discovery.ping_failure_hint).
+            # The Web API names the likely cause (peer_discovery.ping_failure_hint);
+            # with a search answer or several adapters per adapter and without a
+            # firewall guess unless no adapter got any answer (peer_route).
             e.ping_target = (host, port)
+            # Answered the network search lately: the hint says "blocked", not "off".
+            e.ping_answered = pdisc.SCAN_ANSWERS.lookup(host=host, device_id=peer.get("device_id"))
+            answer = _peer_scan_answer(peer)
+            if tried and (len(tried) > 1 or answer or any(t.get("bind") for t in tried)):
+                e.ping_hint = (f"No connection to {host} on port {port}: "
+                               + peer_route.failure_text(tried, _route_adapters(), answer, port))
         except Exception:
             pass
         raise
@@ -5572,6 +6002,11 @@ def build_status_snapshot():
                 # Update of this peer from this PC: older version, transfer %,
                 # installing, restarting, back with version Y, or failed.
                 "update": _peer_update_monitor.view(ident) if _peer_update_monitor is not None else None,
+                # That PC's own update state (version, channel, last check and
+                # problem) as it reported it, or why it reports none.
+                "update_diagnosis": _remote_update_diagnoses.view(
+                    ident, conn.get("version", {}).get("app_version", "") if isinstance(conn, dict) else None,
+                    connected),
                 "capabilities": selected_slot.get("capabilities") if selected_slot else None,
                 # Remote preview of that PC: sends its picture, too old, or off there.
                 "remote_preview": (_peer_preview_view(selected_slot.get("capabilities"))
@@ -5580,6 +6015,8 @@ def build_status_snapshot():
                 # Last working address and why it is not connected now (Peers page).
                 "reach": peer_reach_snapshot(ident),
                 "addresses": peer_reach.known_addresses(p),
+                # Own adapter of the running link, and the way remembered for the next one.
+                "way": _peer_way_view(ident, p, connected),
                 "connected_at": conn.get("connected_at") if isinstance(conn, dict) else None,
                 "last_seen": conn.get("last_seen") if isinstance(conn, dict) else None,
                 "remote": [
@@ -6788,6 +7225,8 @@ def run():
         get_local_ipv4s=get_local_ipv4s,
         get_local_ipv4_networks=get_local_ipv4_networks,
         ping_peer=ping_peer,
+        request_peer_install=request_peer_install,
+        note_scan_answers=note_scan_answers,
         pair_requests=_pair_requests,
         request_overlay=request_overlay,
         hide_overlay=hide_overlay,
@@ -6805,8 +7244,11 @@ def run():
         usb_package_job=usb_package.UsbPackageJob(
             _update_runtime_root(), _resolve_update_data_dir() / "updates" / "usb-build",
             log=lambda level, text: log(level, text), log_path=LOG_FILE),
+        # Peers page: is the FlowShift port open in Windows Firewall here.
+        firewall_check=_firewall_check,
     )
     start_worker("web_api_server", lambda: web_api.start_api_server())
+    threading.Thread(target=_startup_firewall_check, name="firewall_check", daemon=True).start()
     start_worker("edge_watcher", edge_watcher)
     report_webgui_problem(_webgui_health_snapshot(), context="startup")
 

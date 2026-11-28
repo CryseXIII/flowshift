@@ -228,8 +228,9 @@ REASON_ERROR = "error"
 _UNREACHABLE = {errno.ENETUNREACH, errno.EHOSTUNREACH, 10051, 10065}
 
 _REASON_TEXT = {
-    REASON_TIMEOUT: "no answer (timeout): the PC is off, FlowShift does not run there, "
-                    "or a firewall or the network drops the connection",
+    # No firewall guess here: whether one is likely is said once per round,
+    # only when no adapter got any answer (peer_route.failure_text, 28.11.).
+    REASON_TIMEOUT: "no answer (timeout)",
     REASON_REFUSED: "the PC answers, but FlowShift does not listen on the port",
     REASON_UNREACHABLE: "no way to this address from here (other network, VPN not connected)",
     REASON_UNKNOWN_NAME: "the name is unknown here",
@@ -263,7 +264,14 @@ def reason_text(code):
 
 
 def _address_label(row):
-    return f"{row['host']}:{row['port']} ({via_label(row.get('via'))})"
+    text = f"{row['host']}:{row['port']} ({via_label(row.get('via'))})"
+    if row.get("bind"):
+        text += f" over {row['way']}" if row.get("way") else f" from {row['bind']}"
+    return text
+
+
+def _row_key(row):
+    return (row["host"].lower(), row["port"], row.get("bind") or "")
 
 
 def _clock_text(at):
@@ -297,7 +305,7 @@ class ReachTracker:
         lines = []
         with self._lock:
             entry = self._entry(token)
-            key = (row["host"].lower(), row["port"])
+            key = _row_key(row)
             streak = entry["streaks"].get(key)
             if streak is None or streak["code"] != code:
                 if streak is not None and streak["unlogged"]:
@@ -325,8 +333,12 @@ class ReachTracker:
                         f"({streak['count']} attempts since {_clock_text(streak['since'])}): "
                         f"{reason_text(streak['code'])}")
 
-    def round_failed(self, token, name, tried):
-        """Every candidate of one round failed: remember why, for the Peers page."""
+    def round_failed(self, token, name, tried, text=None):
+        """Every candidate of one round failed: remember why, for the Peers page.
+
+        ``text`` (``peer_route.failure_text``) replaces the plain sentence; it
+        names every adapter and says whether a firewall is a likely cause.
+        """
         now = self._clock()
         with self._lock:
             entry = self._entry(token)
@@ -335,11 +347,13 @@ class ReachTracker:
             entry["failed_rounds"] += 1
             parts = []
             for row in tried:
-                streak = entry["streaks"].get((row["host"].lower(), row["port"]))
+                streak = entry["streaks"].get(_row_key(row))
                 code = streak["code"] if streak else REASON_ERROR
                 parts.append({"host": row["host"], "port": row["port"], "via": row.get("via"),
+                              "bind": row.get("bind") or "", "way": row.get("way") or "",
                               "reason": code})
-            entry["failure"] = {"at": now, "tried": parts, "text": failure_sentence(parts)}
+            entry["failure"] = {"at": now, "tried": parts,
+                                "text": text(parts) if callable(text) else (text or failure_sentence(parts))}
         return []
 
     def connected(self, token, name, row):
@@ -350,7 +364,11 @@ class ReachTracker:
             failed = entry["failed_total"]
             since = entry["failing_since"]
             entry["last_ok"] = {"host": row["host"], "port": row["port"],
-                                "via": row.get("via") or classify_via(row["host"]), "at": now}
+                                "via": row.get("via") or classify_via(row["host"]), "at": now,
+                                "local_address": row.get("bind") or "",
+                                "adapter": row.get("way") or ""}
+            if row.get("bind"):
+                entry["last_ok"]["bind"] = row["bind"]
             entry["failure"] = None
             entry["failing_since"] = None
             entry["streaks"] = {}
@@ -403,8 +421,13 @@ def failure_sentence(tried):
         return "no address known for this PC."
     by_reason = {}
     for row in tried:
-        by_reason.setdefault(row.get("reason") or REASON_ERROR, []).append(
-            f"{row['host']} ({via_label(row.get('via'))})")
+        label = via_label(row.get("via"))
+        if row.get("bind") and not row.get("way"):
+            label += f", from {row['bind']}"
+        label = f"{row['host']} ({label})"
+        if row.get("way"):
+            label += f" over {row['way']}"
+        by_reason.setdefault(row.get("reason") or REASON_ERROR, []).append(label)
     parts = []
     for code, hosts in by_reason.items():
         joined = hosts[0] if len(hosts) == 1 else ", ".join(hosts[:-1]) + " and " + hosts[-1]

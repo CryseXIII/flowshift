@@ -38,6 +38,29 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   zeigt je Peer in der Spalte „Connection“, über welche Adresse er verbunden
   ist bzw. seit wann und warum nicht; gleiche Fehlversuche stehen einmal und
   dann alle 10 Minuten zusammengefasst im Log
+- Gleicher Netzweg für Suche und Verbindung (ab `0.7.8-dev.2`): die Suche
+  merkt sich je gefundenem PC, auf welchem eigenen Adapter die Antwort ankam;
+  Verbindung, Ping, Update-Angebot und Zwischenablage-Kanal binden zuerst an
+  diesen Adapter (bzw. den zuletzt funktionierenden) und probieren sonst die
+  anderen Adapter ins selbe Netz. Der Weg wird bei jeder Verbindung neu
+  geprüft (zu Hause WLAN, unterwegs VPN), der PC bleibt derselbe Eintrag.
+  Die Peers-Seite nennt den Adapter, Fehlschläge stehen je Adapter da, die
+  Firewall wird nur vermutet, wenn kein Adapter eine Antwort bekam; zwei
+  Adapter im selben Netz (z. B. WLAN und WireGuard) meldet die Diagnose
+- Suche zeigt, was drüben läuft (ab `0.7.8-dev.1`): die Liste „Discovered“
+  nennt je PC die FlowShift-Version und Variante (installiert, USB-Paket,
+  Quellordner; ältere Versionen „unknown (older version)“) und markiert schon
+  eingetragene PCs mit „Already added“ statt „Add“. Antwortet ein PC auf die
+  Suche, nimmt aber keine Verbindung an, sagen Ping und Spalte „Connection“
+  genau das (Suche beantwortet, Verbindung blockiert, Firewall auf dem anderen
+  PC) statt „PC ist aus“; zwei eigene Adapter ins selbe Netz siehe
+  „Gleicher Netzweg“ oben
+- Firewall-Prüfung (ab `0.7.8-dev.1`): beim Start prüft FlowShift, ob TCP und
+  UDP 45781 in allen Firewall-Profilen offen sind und keine Sperrregel für
+  FlowShifts Python greift; sonst zeigt die Peers-Seite den Grund und den
+  Knopf „Set up firewall“ (Windows fragt nach Administratorrechten; legt
+  dieselben Regeln wie der Installer an und schaltet Sperrregeln für
+  FlowShifts Python ab, ohne sie zu löschen)
 - Hotkey-gesteuertes Weiterleiten von Tastatur + Maus (`SendInput`) auf Windows
 - Stabile Peer-Identität (`device_id`, sonst Endpoint) und Hotkey-Bindung ohne
   Listenindex-Drift; ein per IP eingetragener Peer bekommt seine `device_id`,
@@ -301,7 +324,26 @@ herunterladen und installieren), dazu zwei Kanäle:
   nach etwa einer Minute neu und die Seite verbindet sich von selbst wieder.
   Ein Rechner, der einmal eine Entwicklungsversion hatte (`0.7.0-dev.N`),
   kommt über Stable ebenfalls auf die nächste stabile Version (`0.7.0`).
-  Vorabversionen (Pre-Releases) installiert Stable nie.
+  Vorabversionen (Pre-Releases) installiert Stable nie. Dass das für alte
+  Stände (ab `0.7.1-dev.6`, auch aus einem USB-Paket installiert) so bleibt,
+  prüft `src/python/test_update_old_clients.py`: Es nimmt den Updater-Code
+  dieser Stände aus der Git-Historie und lässt Prüfen, Herunterladen und
+  Übergabe gegen ein Release laufen, das mit den heutigen Werkzeugen gebaut
+  ist; der Release-Bau führt es aus. Am 28.11. live gegen `v0.7.7`
+  nachgestellt: `0.7.1-dev.6` findet, lädt und übergibt `0.7.7` fehlerfrei.
+  Läuft FlowShift ohne Administratorrechte (nicht über seine Autostart-Aufgabe
+  gestartet oder ein Windows-Konto ohne Adminrechte), endet jede Installation
+  mit „no administrator rights“; ab `0.7.8-dev.4` sagt die Seite das schon vor
+  dem ersten Versuch. Ein FlowShift, das direkt aus einem entpackten
+  USB-Ordner läuft, wird als solches benannt, mit dem einen Schritt, der hilft
+  (`install_flowshift.bat` in diesem Ordner doppelklicken).
+- **Update-Zustand der anderen PCs** (ab `0.7.8-dev.4`, Viktor 28.11.): Jeder
+  gekoppelte PC meldet über die Verbindung, wie es um seine eigenen Updates
+  steht: Version, Kanal, Installationsart (installiert, USB-Paket),
+  automatische Updates, letzte Prüfung, gefundene Version und das letzte
+  Problem in einfachen Worten. Settings → Software Update zeigt das im Kasten
+  **Update state of the other PCs**; niemand muss mehr zum anderen PC laufen.
+  Ältere PCs melden es nicht; ihre Zeile nennt dann nur ihre Version.
 - **Development**: jeder gemergte Stand aus dem eigenen Forgejo
   (`private-platform/flowshift`, Zweig `main`). Es gibt kein eigenes Paket:
   FlowShift liest alle 15 Minuten (und sofort nach einem Kanalwechsel) den
@@ -384,6 +426,28 @@ herunterladen und installieren), dazu zwei Kanäle:
   vortäuscht, ein Paket anbieten. Deshalb ist `notify` voreingestellt. Ein PC
   bekommt diese Funktion selbst erst, wenn er einmal `0.7.1-dev.2` oder neuer
   hat (USB-Paket oder Update); danach ist nie wieder ein Stick nötig.
+- **Beide PCs von einem Platz aus aktualisieren** (ab `0.7.8-dev.5`, Viktor
+  28.11.): Am PC mit der älteren Version unter Settings → Software Update
+  einmal **Always accept updates from <PC>** klicken (nur für ein Gerät aus
+  der eigenen Geräteliste mit Geräte-ID; nimmt auch dessen
+  Entwicklungsversionen; **Stop** nimmt es zurück). Danach holt und prüft
+  dieser PC jede neuere Version von dort selbst, und am anbietenden PC zeigt
+  das Dashboard **Install update on <PC> now**: ein Klick startet die
+  Installation dort (Tray-Meldung 15 s vorher, nie während einer
+  Übertragung, Zwischenablage-Aktion oder Weiterleitung), Fortschritt und
+  Ergebnis („Connected again, version Y“ oder der Fehlergrund) stehen in
+  derselben Zeile. Ohne diese einmalige Zustimmung bleibt es beim Angebot.
+  Jedes Angebot wird jetzt beantwortet; das Dashboard des anbietenden PCs
+  sagt, was dort passiert: wartet auf einen Klick, nicht gekoppelt (mit dem
+  fehlenden Klick: „Add“ bei der Kopplungsanfrage oder „Ping“ beim
+  Adress-Eintrag), keine Entwicklungsversionen, oder bei einem PC vor
+  `0.7.8-dev.5` nach 20 s „no answer“ mit den wahrscheinlichen Gründen. Ein
+  Eintrag, der nur per Adresse angelegt wurde, übernimmt die Geräte-ID,
+  sobald diese Adresse selbst damit antwortet (eigene Verbindung, Ping oder
+  eine Prüfung, die ein eingehender Anruf des anderen PCs auslöst); Name und
+  Adresse des Anrufers allein werten nie auf. Grenze wie oben: bis zur
+  abgesicherten Kopplung ([Karte 722](http://kanban.thegoodhunter.vps/tasks/722))
+  vertraut die Zustimmung einem Gerät mit dieser Adresse und Geräte-ID.
 - **Ablauf und Anzeige beim Update eines verbundenen PCs** (ab `0.7.1-dev.4`,
   Viktor 25.11. 17:34), in einfachen Worten am Beispiel PC 1 (neue Version)
   und PC 2 (ältere Version):

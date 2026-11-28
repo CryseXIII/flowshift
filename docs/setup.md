@@ -11,6 +11,9 @@ through a packaged Windows setup. There is no video viewer or Tauri GUI yet.
 - All devices on the same LAN (Ethernet recommended)
 - Firewall must allow **TCP 45781** (peer link) and **UDP 45781** (discovery)
   inbound; the installer adds both rules for all profiles (`-Profile Any`).
+  Since `0.7.8-dev.1` FlowShift checks this at start; when a profile is closed
+  or a block rule for FlowShift's Python wins, the Peers page shows why and
+  the button **Set up firewall** (Windows asks for administrator rights).
   Scan replies also arrive on UDP 45781, so a scan works on a Public network
   profile too.
 
@@ -211,6 +214,12 @@ python tray.py --tray
    Tailscale, VPN) and, with Tailscale running, under the Tailscale device of
    the same name; the column "Connection" on the Peers page says over which
    address it is connected, or since when and why not.
+   With two adapters into the same network (home WLAN and WireGuard at the
+   same time) FlowShift dials over the adapter the search answer came in on,
+   then the others, and remembers the first that works; the column
+   "Connection" names it (`over WLAN (192.168.8.127)`), Diagnostics shows a
+   hint, and a failure lists every adapter with its reason (the firewall is
+   only suspected when no adapter got any answer).
 3. Assign hotkeys (WebGUI Settings). Each peer gets a `Ctrl+Alt+<n>` forward hotkey;
    `Ctrl+Alt+0` returns input to the local machine.
 4. Press a peer's hotkey to forward keyboard/mouse to it; press it again or
@@ -246,6 +255,26 @@ channel, the source, the last check and the last successful check.
   `requirements.txt` did not change, the installer copies the Python packages
   of the previous version instead of downloading them, otherwise the other PC
   needs internet for them, as for every update.
+
+- **Update both PCs from one place** (from `0.7.8-dev.5`): on the PC with
+  the older version, click **Always accept updates from <PC>** once in that
+  box (only for a device in the device list with its device ID; it also takes
+  that device's development versions; **Stop** takes it back). That PC then
+  fetches and checks every newer version of that device by itself, and the
+  Dashboard of the offering PC shows **Install update on <PC> now**: one
+  click starts the install there (tray message 15 s before, never during a
+  transfer, a clipboard action or forwarding); progress and result follow in
+  the same line. Without that one-time permission it stays an offer.
+- **Every offer is answered** (from `0.7.8-dev.5`): the Dashboard of the
+  offering PC says "waits for a click on <PC>", "did not take update: <this
+  PC> is not in its device list" (click Add at the pair request there),
+  "knows <this PC> only by its address" (it confirms the device ID by itself
+  when it connects, or click Ping there), or "takes no development versions".
+  A PC older than `0.7.8-dev.5` does not answer; after 20 s the line says "no
+  answer" with the likely causes. An entry typed in by address takes the
+  device ID when that address itself answers with it (own connection, Ping,
+  or the check a call of the other PC starts); the caller's name or address
+  alone never upgrades an entry.
 
 - **What the PC with the newer version shows** (from `0.7.1-dev.4`): the
   versions are compared as soon as two paired PCs connect, not at the screen
@@ -286,6 +315,27 @@ channel, the source, the last check and the last successful check.
   minute; the page says so and reconnects by itself.
   A PC that once ran a development build (`0.7.0-dev.N`) also installs the next
   stable release through this channel; prereleases are never installed.
+  Every state from `0.7.1-dev.6` on (also installed from a USB package) can
+  read, download and hand over the current release layout
+  (`src/python/test_update_old_clients.py` runs the updater code of those
+  states from the Git history against a release built by today's tooling;
+  the release build runs it, so a release old PCs cannot take is not
+  published). Checked live on 28.11. against `v0.7.7`: `0.7.1-dev.6` finds,
+  downloads and hands over `0.7.7` without error.
+  Without administrator rights (FlowShift started without its autostart task,
+  or a Windows account that is not an administrator) every install ends with
+  "no administrator rights"; since `0.7.8-dev.4` the page says so before the
+  first try. A FlowShift started straight from an unpacked USB folder (not
+  from Program Files\FlowShift) is named as such, with the one step that
+  fixes it (double-click `install_flowshift.bat` in that folder).
+- **Update state of the other PCs** (from `0.7.8-dev.4`): each paired PC
+  reports over the connection how its own updates stand: version, channel,
+  how it was installed (installed, USB package), automatic updates, last
+  check, newest version found and the last problem in plain words (for
+  example "The last install failed: FlowShift runs there without
+  administrator rights ..."). Software Update shows it in the box "Update
+  state of the other PCs", so nobody has to walk to the other PC. Older PCs
+  do not report it; their row says which version they run.
 - Channel **Development** follows branch `main` of `private-platform/flowshift`
   in the own Forgejo (`http://forgejo.thegoodhunter.vps`, own network or VPN
   only). There is no package build: FlowShift reads the newest `main` commit
@@ -472,7 +522,9 @@ their next start); the others see "Update available" in Software Update.
 | Problem | Fix |
 |---|---|
 | Device not found | Check firewall (UDP/TCP 45781), same subnet; over a VPN enter the address on the Peers page |
+| Found by the scan, but ping/connect time out | The other PC blocks TCP 45781: on that PC open Peers and click **Set up firewall** (older versions: install the current FlowShift there, e.g. from a USB package) |
 | Ping fails over WireGuard/Tailscale | Windows treats the VPN as a "Public" network: the installer's rules `FlowShift (TCP)`/`FlowShift (UDP)` allow 45781 for all profiles (`-Profile Any`); a block rule for Python/FlowShift under Inbound Rules wins over them; with Tailscale the ACL must allow both PCs |
+| Scan finds the PC, connection times out | Two adapters into the same network (WLAN and WireGuard): since `0.7.8-dev.2` FlowShift binds to the adapter the search answer came in on and tries the others; Diagnostics shows the hint. If every adapter still fails, turn the VPN off at home |
 | Cannot connect | Confirm the peer runs `tray.py --tray`, correct IP/port |
 | Hotkey shows "(ungültig)" | Its target peer was removed; reassign or reset hotkeys |
 | Input not injected into elevated app | Run the runtime as Administrator |
