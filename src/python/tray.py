@@ -2701,6 +2701,7 @@ def _init_peer_update():
         notify=lambda title, text: notify_user(title, text, key=f"peer-update-monitor:{title}"),
         log=log,
         on_change=lambda: _update_status_event(None),
+        local_name=_local_device_label,
     )
     data_dir = _resolve_update_data_dir()
     development = is_development_mode(_update_runtime_root())
@@ -2722,6 +2723,7 @@ def _init_peer_update():
         release=_release_update_maintenance,
         shutdown_callback=lambda: request_shutdown("peer-update-handoff"),
         report=_send_peer_update_status,
+        pairing_hint=_peer_pairing_hint,
         notify=lambda title, text: notify_user(title, text, key=f"peer-update:{title}"),
         log=log,
         status_callback=lambda: _update_status_event(None),
@@ -2750,8 +2752,91 @@ def _offer_peer_update(identity, remote_version, name):
             log("INFO", f"peer update: offered {msg['version']} to {name} (runs {remote_version})")
         except Exception as exc:
             log("INFO", f"peer update: offer to {name} not sent: {exc!r}")
+            return
+        if _peer_update_monitor is not None:
+            # A receiver of 0.7.8-dev.3 or newer answers every offer; silence
+            # is shown as "no answer" with the likely causes.
+            _peer_update_monitor.on_offer_sent(identity, name, msg["version"])
 
     threading.Thread(target=send_offer, name="FlowShiftPeerUpdateOffer", daemon=True).start()
+
+
+def _local_device_label():
+    with istate.lock:
+        name = str(istate.config.get("device_name", "") or "").strip()
+    return name or os.environ.get("COMPUTERNAME", "") or "this PC"
+
+
+def request_peer_install(identity):
+    """Sender: "Install update on <PC> now" (Dashboard). Only possible when
+    that PC allowed updates from this one; returns ``(ok, status)``."""
+    monitor = _peer_update_monitor
+    if monitor is None or not isinstance(identity, str) or not identity:
+        return False, "not_available"
+    view = monitor.view(identity)
+    if not view:
+        return False, "no_update"
+    if not view.get("remote_install"):
+        return False, "not_allowed_there" if not view.get("trusts_sender") else "not_possible_now"
+    try:
+        _clip_send(identity, {"type": peer_update.T_INSTALL_REQUEST, "version": version.APP_VERSION})
+    except Exception as exc:
+        log("INFO", f"peer update: install request to {identity} not sent: {exc!r}")
+        return False, "not_connected"
+    monitor.install_requested(identity)
+    return True, "requested"
+
+
+def _peer_pairing_hint(identity):
+    """Receiver: why a device that offered is not paired here. An entry typed
+    in by address without device ID may be it (it confirms itself at the next
+    connection or ping); otherwise the device is not in the list at all."""
+    peers = _configured_peers()
+    if any(not str(peer.get("device_id") or "").strip() and str(peer.get("host") or "").strip()
+           for peer in peers):
+        _verify_address_entries(identity)
+        return peer_update.PAIRING_ADDRESS_ENTRY
+    return peer_update.PAIRING_MISSING
+
+
+# Address entries (typed in, no device ID yet) whose address was checked lately.
+_address_checks = {}
+_address_checks_lock = threading.Lock()
+ADDRESS_CHECK_INTERVAL = 120.0
+
+
+def _verify_address_entries(identity):
+    """A device that is not in the list called in while an entry typed in by
+    address has no device ID yet: ping that address. When it answers with
+    the caller's device ID, the entry takes it (``ping_peer`` ->
+    ``rm.learn_peer_device``), exactly as after an own connection to that
+    address. The caller's own claims (name, address) never upgrade an entry:
+    only what answers at the address the user typed in (no loss of safety
+    against today's rule, Karte 722 replaces it with secured pairing)."""
+    if not isinstance(identity, str) or not identity.startswith("device:"):
+        return
+    now = time.monotonic()
+    targets = []
+    with _address_checks_lock:
+        for peer in _configured_peers():
+            if str(peer.get("device_id") or "").strip() or not str(peer.get("host") or "").strip():
+                continue
+            ref = peer_identity(peer)
+            if now - _address_checks.get(ref, -ADDRESS_CHECK_INTERVAL) < ADDRESS_CHECK_INTERVAL:
+                continue
+            _address_checks[ref] = now
+            targets.append(ref)
+    if not targets:
+        return
+
+    def check():
+        for ref in targets:
+            try:
+                ping_peer(ref, quiet=True)
+            except Exception:
+                pass
+
+    threading.Thread(target=check, name="FlowShiftAddressCheck", daemon=True).start()
 
 
 def _capture_clipboard_sequence(sequence):
@@ -4545,6 +4630,10 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
                 log("INFO", f"pair request from {request['name']} {request['host']}:{request['port']} "
                             f"device_id={request['device_id'] or '-'} (not in this PC's list)")
                 web_api.publish_event({"type": "status_update"})
+            if remote_device_id and peer_update.trusted_peer(
+                    _configured_peers(), identity, _own_device_id()) is None:
+                # Maybe the entry typed in by address: ask that address itself.
+                _verify_address_entries(identity)
         # Versions are compared at the handshake, not at the screen edge.
         if _peer_update_monitor is not None:
             _peer_update_monitor.on_link(identity, name, remote_version["app_version"], link_mode)
@@ -4640,10 +4729,19 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
                 if _peer_update is not None:
                     _peer_update.on_offer(identity, peer_update.trusted_peer(
                         _configured_peers(), identity, _own_device_id()), msg)
+            elif msg.get("type") == peer_update.T_INSTALL_REQUEST:
+                # "Install now" from the PC that offered the update; obeyed
+                # only when updates from that device are allowed here.
+                if _peer_update is not None:
+                    _peer_update.on_install_request(identity, peer_update.trusted_peer(
+                        _configured_peers(), identity, _own_device_id()), msg)
             elif msg.get("type") == peer_update.T_STATUS:
-                # Step of the update this PC offered; only from paired devices.
-                if _peer_update_monitor is not None and peer_update.trusted_peer(
-                        _configured_peers(), identity, _own_device_id()) is not None:
+                # Step of the update this PC offered; only from paired devices,
+                # except the plain "declined" answer (code only, display only):
+                # it says which click is missing on the other PC.
+                if _peer_update_monitor is not None and (peer_update.trusted_peer(
+                        _configured_peers(), identity, _own_device_id()) is not None
+                        or peer_update.is_decline_only(msg)):
                     _peer_update_monitor.on_status(identity, name, msg)
             elif msg.get("type") in rprev.MESSAGE_TYPES or msg.get("type") in pstream.MESSAGE_TYPES:
                 _handle_preview_message(identity, conn, name, msg, {
@@ -5364,7 +5462,9 @@ def connect_to_peers():
             break
 
 
-def ping_peer(peer_ref):
+def ping_peer(peer_ref, quiet=False):
+    """``quiet``: a background check (``_verify_address_entries``) logs a
+    failure as INFO instead of ERROR."""
     reload_config_if_changed()
     peer = find_config_peer(peer_ref)
     if not peer:
@@ -5419,7 +5519,7 @@ def ping_peer(peer_ref):
             "reply": reply,
         }
     except Exception as e:
-        log("ERROR", f"ping failed -> {peer.get('name', host)} {host}:{port}: {e}")
+        log("INFO" if quiet else "ERROR", f"ping failed -> {peer.get('name', host)} {host}:{port}: {e}")
         try:
             # The Web API names the likely cause (peer_discovery.ping_failure_hint).
             e.ping_target = (host, port)
@@ -6914,6 +7014,7 @@ def run():
         get_local_ipv4s=get_local_ipv4s,
         get_local_ipv4_networks=get_local_ipv4_networks,
         ping_peer=ping_peer,
+        request_peer_install=request_peer_install,
         pair_requests=_pair_requests,
         request_overlay=request_overlay,
         hide_overlay=hide_overlay,

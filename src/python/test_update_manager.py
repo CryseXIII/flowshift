@@ -745,6 +745,68 @@ class ManagerTests(unittest.TestCase):
             finally:
                 manager.shutdown()
 
+    def test_successful_install_is_not_reported_as_interrupted(self):
+        # BOOK-Viktor 28.11. 18:31: the updater starts the new version for its
+        # health check before it writes the result of this run. The new process
+        # found "installing" and the success record of an earlier update and
+        # said "Recovered interrupted update state: installing", state=error.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            updates = root / "updates"
+            updates.mkdir(parents=True)
+            store = UpdateStateStore(data_dir=root)
+            state = store.load("0.3.0")
+            state["state"] = INSTALLING
+            state["latest_version"] = "0.4.0"
+            self.assertTrue(store.save(state))
+            result_path = updates / "last_update_result.json"
+            earlier = {"schema_version": 1, "from_version": "0.2.0", "to_version": "0.3.0",
+                       "started_at": "2026-11-27T10:00:00Z", "finished_at": "2026-11-27T10:01:00Z",
+                       "result": "success", "error": None}
+            result_path.write_text(json.dumps(earlier), encoding="utf-8")
+            manager = UpdateManager(
+                data_dir=root, current_version="0.4.0", updater_version="0.4.0",
+                discovery=lambda **kwargs: UpdateResult(STATUS_ERROR, error_code="unused"),
+                runtime_root=root / "checkout")
+            # A faster second watcher than the one started at init (2 s).
+            manager._watch_external_result(timeout=5.0, interval=0.05)
+            try:
+                snapshot = manager.snapshot()
+                self.assertEqual(snapshot["state"], UP_TO_DATE)
+                self.assertIsNone(snapshot["last_error"])
+                codes = [item.get("code") for item in snapshot["recovery_notices"]]
+                self.assertNotIn("interrupted_operation", codes)
+                # The updater writes the result of this run after its check.
+                time.sleep(0.05)
+                current = dict(earlier, from_version="0.3.0", to_version="0.4.0",
+                               finished_at="2026-11-28T18:31:38Z")
+                result_path.write_text(json.dumps(current), encoding="utf-8")
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and \
+                        (manager.snapshot().get("last_update_result") or {}).get("to_version") != "0.4.0":
+                    time.sleep(0.05)
+                snapshot = manager.snapshot()
+                self.assertEqual(snapshot["state"], UP_TO_DATE)
+                self.assertEqual(snapshot["last_update_result"]["to_version"], "0.4.0")
+                self.assertEqual(snapshot["last_install"]["result"], "success")
+                self.assertTrue(snapshot["last_install"]["installed"])
+            finally:
+                manager.shutdown()
+            # Still running the old version after "installing": a real failure.
+            state = store.load("0.4.0")
+            state["state"] = INSTALLING
+            state["latest_version"] = "0.5.0"
+            state["last_error"] = None
+            self.assertTrue(store.save(state))
+            result_path.unlink()
+            manager = self.make_manager(
+                temporary, lambda **kwargs: UpdateResult(STATUS_ERROR, error_code="unused"))
+            try:
+                self.assertEqual(manager.snapshot()["state"], ERROR)
+                self.assertEqual(manager.snapshot()["last_error"]["code"], "interrupted_operation")
+            finally:
+                manager.shutdown()
+
     def test_install_failure_causes(self):
         from update_manager import classify_install_failure
         cases = {

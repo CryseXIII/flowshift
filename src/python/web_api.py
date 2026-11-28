@@ -1409,8 +1409,10 @@ def make_api_handler():
                     with istate.lock:
                         cfg = dict(istate.config)
                         updates = dict(cfg.get("updates")) if isinstance(cfg.get("updates"), dict) else {}
+                    previous_peers = config_store.normalize_updates(updates)["from_peers"]
                     updates["from_peers"] = {"policy": body["policy"],
-                                             "allow_development": body["allow_development"]}
+                                             "allow_development": body["allow_development"],
+                                             "trusted_devices": previous_peers["trusted_devices"]}
                     cfg["updates"] = updates
                     saved = save_cfg(cfg)
                     if isinstance(saved, dict):
@@ -1426,6 +1428,91 @@ def make_api_handler():
                     publish_event({"type": "status_update"})
                     self._json({"ok": True, "settings": config_store.normalize_updates(
                         cfg.get("updates"))["from_peers"]})
+
+                elif path == "/api/update/peer/trust":
+                    # Receiver: "Always accept updates from <PC>" (once, for
+                    # exactly that paired device ID) or remove it again.
+                    body = self._read_object_body()
+                    if body is None:
+                        return
+                    device_id = body.get("device_id")
+                    if (set(body) - {"device_id", "trusted", "allow_development"}
+                            or not isinstance(device_id, str)
+                            or type(body.get("trusted")) is not bool
+                            or type(body.get("allow_development", True)) is not bool):
+                        self._error("trust needs device_id (string), trusted (boolean) and optionally "
+                                    "allow_development (boolean)", 400)
+                        return
+                    istate = _r("istate")
+                    save_cfg = _r("save_config")
+                    if istate is None or save_cfg is None:
+                        self._error("settings not available", 503)
+                        return
+                    device_id = device_id.strip().lower()
+                    with istate.lock:
+                        cfg = dict(istate.config)
+                        updates = dict(cfg.get("updates")) if isinstance(cfg.get("updates"), dict) else {}
+                        paired = next((p for p in cfg.get("peers") or [] if isinstance(p, dict)
+                                       and str(p.get("device_id") or "").strip().lower() == device_id), None)
+                    if body["trusted"] and (paired is None or not device_id):
+                        self._error("only a device in this PC's device list with its device ID can be "
+                                    "trusted", 409)
+                        return
+                    from_peers = config_store.normalize_updates(updates)["from_peers"]
+                    trusted = [item for item in from_peers["trusted_devices"]
+                               if item["device_id"] != device_id]
+                    if body["trusted"]:
+                        if len(trusted) >= config_store.MAX_TRUSTED_DEVICES:
+                            self._error("too many trusted devices", 409)
+                            return
+                        trusted.append({
+                            "device_id": device_id,
+                            "name": str(paired.get("name") or paired.get("display_name") or "")[:128],
+                            "allow_development": body.get("allow_development", True),
+                            "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        })
+                    from_peers["trusted_devices"] = trusted
+                    updates["from_peers"] = from_peers
+                    cfg["updates"] = updates
+                    saved = save_cfg(cfg)
+                    if isinstance(saved, dict):
+                        cfg = saved
+                    with istate.lock:
+                        istate.config = cfg
+                    log_fn = _r("log")
+                    if log_fn is not None:
+                        log_fn("INFO", f"peer update: updates from device {device_id} "
+                                       + ("are accepted by themselves now" if body["trusted"] else "no longer trusted"))
+                    controller = _r("peer_update")
+                    if controller is not None:
+                        try:
+                            controller.settings_changed()
+                        except Exception:
+                            pass
+                    publish_event({"type": "status_update"})
+                    self._json({"ok": True, "trusted_devices": config_store.normalize_updates(
+                        cfg.get("updates"))["from_peers"]["trusted_devices"],
+                        "peer_update": controller.snapshot() if controller is not None else None})
+
+                elif path == "/api/update/peer/remote-install":
+                    # Sender: "Install update on <PC> now" (only when that PC
+                    # allowed updates from this one, peer_update.device_trust).
+                    body = self._read_object_body()
+                    if body is None:
+                        return
+                    if set(body) != {"identity"} or not isinstance(body["identity"], str):
+                        self._error("remote install needs exactly identity (string)", 400)
+                        return
+                    request = _r("request_peer_install")
+                    if request is None:
+                        self._json({"ok": False, "error": "not_available"}, 503)
+                        return
+                    ok, result = request(body["identity"])
+                    publish_event({"type": "status_update"})
+                    response = {"ok": bool(ok), "status": result}
+                    if not ok:
+                        response["error"] = result
+                    self._json(response, 202 if ok else 409)
 
                 elif path.startswith("/api/update/peer/") and path.rsplit("/", 1)[-1] in _PEER_UPDATE_ACTIONS:
                     action = path.rsplit("/", 1)[-1]

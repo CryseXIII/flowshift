@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 
 
@@ -23,10 +24,42 @@ DEFAULT_UPDATES = {
 # three levels. "notify" by default, so no PC receives program code from
 # another PC before its user clicked; development versions (X.Y.Z-dev.N) only
 # on the development channel or with allow_development.
+#
+# ``trusted_devices`` (Viktor 28.11.: update both PCs from one place): devices
+# whose updates this PC fetches by itself and installs when that device asks
+# ("Install update on <PC> now" there). Only added by a click on this PC
+# ("Always accept updates from <PC>"), one entry per device ID of a paired
+# device; ``allow_development`` also takes its development versions.
 DEFAULT_PEER_UPDATES = {
     "policy": "notify",
     "allow_development": False,
+    "trusted_devices": [],
 }
+MAX_TRUSTED_DEVICES = 16
+_TRUSTED_ID = re.compile(r"^[0-9a-z][0-9a-z_-]{0,63}$")
+
+
+def normalize_trusted_devices(value):
+    trusted = []
+    seen = set()
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        device_id = str(item.get("device_id") or "").strip().lower()
+        if not _TRUSTED_ID.match(device_id) or device_id in seen:
+            continue
+        seen.add(device_id)
+        name = item.get("name")
+        since = item.get("since")
+        trusted.append({
+            "device_id": device_id,
+            "name": name.strip()[:128] if isinstance(name, str) else "",
+            "allow_development": normalize_boolean(item.get("allow_development"), True),
+            "since": since[:32] if isinstance(since, str) else "",
+        })
+        if len(trusted) >= MAX_TRUSTED_DEVICES:
+            break
+    return trusted
 
 
 def normalize_peer_updates(value):
@@ -36,10 +69,11 @@ def normalize_peer_updates(value):
     peers["policy"] = policy if policy in UPDATE_POLICIES else DEFAULT_PEER_UPDATES["policy"]
     peers["allow_development"] = normalize_boolean(
         peers.get("allow_development"), DEFAULT_PEER_UPDATES["allow_development"])
+    peers["trusted_devices"] = normalize_trusted_devices(peers.get("trusted_devices"))
     return peers
 
 
-DEFAULT_UPDATES["from_peers"] = dict(DEFAULT_PEER_UPDATES)
+DEFAULT_UPDATES["from_peers"] = copy.deepcopy(DEFAULT_PEER_UPDATES)
 
 
 def normalize_boolean(value, default):

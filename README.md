@@ -399,6 +399,28 @@ herunterladen und installieren), dazu zwei Kanäle:
   vortäuscht, ein Paket anbieten. Deshalb ist `notify` voreingestellt. Ein PC
   bekommt diese Funktion selbst erst, wenn er einmal `0.7.1-dev.2` oder neuer
   hat (USB-Paket oder Update); danach ist nie wieder ein Stick nötig.
+- **Beide PCs von einem Platz aus aktualisieren** (ab `0.7.8-dev.3`, Viktor
+  28.11.): Am PC mit der älteren Version unter Settings → Software Update
+  einmal **Always accept updates from <PC>** klicken (nur für ein Gerät aus
+  der eigenen Geräteliste mit Geräte-ID; nimmt auch dessen
+  Entwicklungsversionen; **Stop** nimmt es zurück). Danach holt und prüft
+  dieser PC jede neuere Version von dort selbst, und am anbietenden PC zeigt
+  das Dashboard **Install update on <PC> now**: ein Klick startet die
+  Installation dort (Tray-Meldung 15 s vorher, nie während einer
+  Übertragung, Zwischenablage-Aktion oder Weiterleitung), Fortschritt und
+  Ergebnis („Connected again, version Y“ oder der Fehlergrund) stehen in
+  derselben Zeile. Ohne diese einmalige Zustimmung bleibt es beim Angebot.
+  Jedes Angebot wird jetzt beantwortet; das Dashboard des anbietenden PCs
+  sagt, was dort passiert: wartet auf einen Klick, nicht gekoppelt (mit dem
+  fehlenden Klick: „Add“ bei der Kopplungsanfrage oder „Ping“ beim
+  Adress-Eintrag), keine Entwicklungsversionen, oder bei einem PC vor
+  `0.7.8-dev.3` nach 20 s „no answer“ mit den wahrscheinlichen Gründen. Ein
+  Eintrag, der nur per Adresse angelegt wurde, übernimmt die Geräte-ID,
+  sobald diese Adresse selbst damit antwortet (eigene Verbindung, Ping oder
+  eine Prüfung, die ein eingehender Anruf des anderen PCs auslöst); Name und
+  Adresse des Anrufers allein werten nie auf. Grenze wie oben: bis zur
+  abgesicherten Kopplung ([Karte 722](http://kanban.thegoodhunter.vps/tasks/722))
+  vertraut die Zustimmung einem Gerät mit dieser Adresse und Geräte-ID.
 - **Ablauf und Anzeige beim Update eines verbundenen PCs** (ab `0.7.1-dev.4`,
   Viktor 25.11. 17:34), in einfachen Worten am Beispiel PC 1 (neue Version)
   und PC 2 (ältere Version):

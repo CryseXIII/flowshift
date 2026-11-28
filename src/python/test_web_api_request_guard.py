@@ -32,6 +32,8 @@ CHANGING_ROUTES = {
     "/api/update/development-access": "/api/update/development-access",
     "/api/update/usb-package": "/api/update/usb-package",
     "/api/update/peer/settings": "/api/update/peer/settings",
+    "/api/update/peer/trust": "/api/update/peer/trust",
+    "/api/update/peer/remote-install": "/api/update/peer/remote-install",
     "/api/update/peer/": "/api/update/peer/install",
     "/api/actions/wheel": "/api/actions/wheel",
     "/api/actions/execute": "/api/actions/execute",

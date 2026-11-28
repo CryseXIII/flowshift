@@ -330,6 +330,25 @@ are moved the same way (`runtime_model.migrate_peer_identities`). An entry with
 another device ID, or a device ID that a second entry already holds, is never
 changed.
 
+Since `0.7.8-dev.3` a device that calls in (or offers an update) without being
+in the list starts a check of every entry typed in by address without device
+ID: this PC pings that address (`tray._verify_address_entries`, at most every
+2 minutes per entry, failures logged as INFO) and the pong fills in the device
+ID as above. The caller's own name or address never upgrades an entry; only
+what answers at the address the user typed in does (the same trust as an own
+connection, until secured pairing,
+[Karte 722](http://kanban.thegoodhunter.vps/tasks/722)).
+
+Update messages added in `0.7.8-dev.3` (older PCs ignore them):
+`peer_update_status` with `state: "idle"` and `declined: {code, pairing}`
+answers an offer or install request that is not taken (`not_paired` with
+`pairing` `address_entry`/`missing`, `development_version_not_allowed`,
+`not_trusted`, `no_offer`, `busy`); the sender shows it even from a device it
+has not paired. Every other status carries `trusts_sender`. The sender's
+`peer_update_install_request {version}` starts the install on the receiver
+only when the receiver's `updates.from_peers.trusted_devices` holds the
+sender's device ID (set by "Always accept updates from <PC>" there).
+
 ### Remote screen preview
 
 A live preview of the target's screen on the source while it controls the

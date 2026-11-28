@@ -2,8 +2,57 @@
 
 ## Release state
 
-- Current version: `0.7.8-dev.1` (`v0.7.7` is tagged, so main goes on
-  towards `v0.7.8`). Task `flowshift-usb-firewall-und-peer-version` (Viktor
+- Current version: `0.7.8-dev.3` (`v0.7.7` is tagged, so main goes on
+  towards `v0.7.8`; `0.7.8-dev.2` belongs to the parallel task
+  `flowshift-verbindung-gleicher-netzweg`). Task `flowshift-update-anderer-pc-von-hier` (Viktor
+  28.11. 18:00/18:43: BOOK-Viktor `0.7.8-dev.1` offered three times to
+  LAPTOP-K85O4NIN `0.7.1-dev.6`, no answer; the laptop refused the preview
+  with `pairing_required` while it was linked and controlled BOOK-Viktor):
+  - Cause confirmed in code: `0.7.1-dev.6` predates learning the device ID of
+    an entry typed in by address (`rm.learn_peer_device` came in
+    `0.7.1-dev.8`, `adopt_peer_device_id` in `0.7.2-dev.1`), so the laptop
+    keeps BOOK-Viktor as `endpoint:...`, `trusted_peer` is None, offer and
+    preview are refused; that version answered a refused offer with nothing.
+    The laptop needs one update by hand (USB package) before any fix works
+    there.
+  - Receiver answers every offer (`PeerUpdateController._decline`,
+    `peer_update_status` `state=idle` + `declined {code, pairing}`):
+    `not_paired` (`pairing_hint` -> `address_entry`/`missing`),
+    `development_version_not_allowed`, `not_newer`, `busy`; the same offer
+    again repeats the current state. Statuses carry `trusts_sender`. Sender
+    (`PeerUpdateMonitor`): phase `declined` with the missing click in the text
+    (`describe(entry, this)`), `on_offer_sent` + virtual phase `no_answer`
+    after `OFFER_ANSWER_SECONDS` (20 s) for receivers older than this version;
+    declined-only statuses are taken also from unpaired PCs
+    (`is_decline_only`).
+  - Pairing from one place: an unpaired caller (hello) or an offer from it
+    starts `tray._verify_address_entries`: ping (quiet) of every address-only
+    entry, at most every 120 s each; the pong fills in the device ID
+    (`ping_peer` -> `rm.learn_peer_device`). Caller's claims never upgrade.
+  - Trusted device (`updates.from_peers.trusted_devices`, normalized in
+    `config_schema`, max 16, `POST /api/update/peer/trust`, only paired
+    device IDs, kept by `/api/update/peer/settings`): offers of it are at
+    least downloaded, development versions allowed per entry, a declined
+    development offer is taken again after the click (`_declined_offer`,
+    `settings_changed`). `peer_update_install_request` (sender button
+    "Install update on <PC> now", `tray.request_peer_install`,
+    `POST /api/update/peer/remote-install`) -> `on_install_request`: only for
+    a trusted, paired sender with the current offer; 15 s tray notice
+    (`REMOTE_ANNOUNCE_SECONDS`), same safety wait as every install.
+  - Update result: the updater starts the new version for its health check
+    before it writes `last_update_result.json`, so the new process found
+    "installing" and the success record of an earlier run and went to
+    `error` (BOOK-Viktor 18:31). `UpdateManager._resolve_finished_install`:
+    running the target of the interrupted install -> `up_to_date`;
+    a success record of another run is no longer an error; a watcher reads
+    the result file again for 5 min (`_watch_external_result`).
+  - WebGUI: Dashboard `PeerUpdateState` button + phases `declined`/
+    `no_answer`; `PeerUpdatePanel` "Always accept updates from <PC>", declined
+    development offer, trusted list with Stop. Tests written
+    (`Dashboard.test.jsx`, `PeerUpdatePanel.test.jsx`), not run here.
+  - No new port, file, dependency or installer change (config key only,
+    `config.example.json`).
+- Previous task `flowshift-usb-firewall-und-peer-version` (`0.7.8-dev.1`, Viktor
   28.11. 17:51: LAPTOP-K85O4NIN answered the search, every connect and ping
   from BOOK-Viktor timed out, the Peers page said the PC may be off):
   - Cause narrowed down in code: the installer (also from a USB package, same
