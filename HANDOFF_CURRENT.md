@@ -423,6 +423,14 @@
     window, `ImageGrab` and `OpenInputDesktop` run only on Windows: manual
     `MANUAL_TEST_CHECKLIST.md` "Remote preview with picture" (LAN and
     WireGuard).
+  - Live check after rollout: the autopilot `smoke: unit-tests` only takes
+    `tests/<file>.py` (run as `python3 tests/<file>.py` from the repo root),
+    so `smoke: unit-tests src/python/test_preview_stream.py` was always
+    "Ziel ungueltig". New root folder `tests/` with starters that load the
+    real modules from `src/python/` by path (no copies):
+    `tests/test_preview_stream.py` (transfer) and
+    `tests/test_preview_stream_live.py` (capture, transfer, window, tray,
+    WebGUI API). Add a starter there for any future live check of a module.
 - Before: `0.7.6-dev.1` (`v0.7.5` is tagged, so main goes on
   towards `v0.7.6`; raised with `python3 scripts/bump_dev_version.py`). Task
   `flowshift-stream-und-peer-diagnose` (Viktor 27.11. 11:36, log of BOOK-Viktor
