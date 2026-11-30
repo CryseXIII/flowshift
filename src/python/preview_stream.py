@@ -5,9 +5,11 @@ has the settings, the request and the lifecycle, ``preview_capture`` takes and
 encodes one picture. This module carries the pictures over the existing peer
 connection (the same framed JSON link as input and clipboard, no new port):
 
-- ``preview_frame``: one JPEG picture, cut into parts of at most
-  ``CHUNK_BYTES`` so input and other messages of the link can go between the
-  parts (each part is sent on its own under the link's send lock).
+- ``preview_frame``: one JPEG picture, cut into parts of ``SEND_CHUNK_BYTES``
+  (receivers accept up to ``CHUNK_BYTES``) so input and other messages of the
+  link go between the parts: the link writer (``link_sender``) sends input
+  first and pictures last, and drops a part that waited too long
+  (``link_sender.Dropped``); the streamer then skips that picture.
 - ``preview_ack``: the receiver has the complete picture ``seq``.
 - ``preview_status``: the sender cannot take a picture right now (screen
   locked, capture failed) or can again (empty reason).
@@ -30,6 +32,7 @@ import threading
 import time
 import zlib
 
+import link_sender
 import remote_preview as rprev
 
 PREVIEW_FRAME = "preview_frame"
@@ -37,9 +40,11 @@ PREVIEW_ACK = "preview_ack"
 PREVIEW_STATUS = "preview_status"
 MESSAGE_TYPES = (PREVIEW_FRAME, PREVIEW_ACK, PREVIEW_STATUS)
 
-CHUNK_BYTES = 48 * 1024
+CHUNK_BYTES = 48 * 1024          # largest part a receiver accepts (all versions)
+SEND_CHUNK_BYTES = 16 * 1024     # parts sent since 0.7.9: input waits behind one at most
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 MAX_PARTS = -(-MAX_FRAME_BYTES // CHUNK_BYTES)
+RATE_SPAN = 3.0
 MAX_SEQ = 2 ** 53
 MAX_SIDE_PX = 8192
 WINDOW = 2
@@ -72,10 +77,15 @@ def _int_in(value, low, high):
 
 
 # ── Messages ────────────────────────────────────────────────────────
-def frame_messages(session_id, seq, jpeg, width, height, chunk_bytes=CHUNK_BYTES):
-    """All ``preview_frame`` parts of one picture, in sending order."""
+def frame_messages(session_id, seq, jpeg, width, height, chunk_bytes=SEND_CHUNK_BYTES):
+    """All ``preview_frame`` parts of one picture, in sending order.
+
+    Parts are ``chunk_bytes`` long, larger only so a picture never has more
+    than ``MAX_PARTS`` parts (what every receiver accepts).
+    """
     if not jpeg or len(jpeg) > MAX_FRAME_BYTES:
         raise ValueError(f"picture size {len(jpeg or b'')} outside 1..{MAX_FRAME_BYTES} bytes")
+    chunk_bytes = min(CHUNK_BYTES, max(int(chunk_bytes), -(-len(jpeg) // MAX_PARTS)))
     crc = zlib.crc32(jpeg) & 0xFFFFFFFF
     parts = -(-len(jpeg) // chunk_bytes)
     return [{
@@ -228,6 +238,11 @@ class FlowControl:
                 del self._in_flight[key]
             return True
 
+    def cancel(self, seq):
+        """Forget ``seq`` without an ack (its parts were dropped, it never arrives)."""
+        with self._lock:
+            self._in_flight.pop(seq, None)
+
     def in_flight(self):
         with self._lock:
             return len(self._in_flight)
@@ -266,7 +281,9 @@ class PreviewStreamer:
         self.problem = ""          # reason sent with preview_status, "" = fine
         self.retry_at = 0.0
         self.stats = {"sent": 0, "bytes": 0, "skipped_same": 0, "skipped_slow": 0,
-                      "capture_errors": 0}
+                      "dropped": 0, "capture_errors": 0}
+        self.capture_ms = None     # moving average of one capture (with encoding)
+        self._sent_at = []         # times of the pictures sent in the last RATE_SPAN s
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread = None
@@ -300,9 +317,16 @@ class PreviewStreamer:
             return True
         return False
 
+    def fps_actual(self):
+        """Pictures per second actually sent over the last ``RATE_SPAN`` seconds."""
+        now = self.clock()
+        recent = [t for t in self._sent_at if now - t <= RATE_SPAN]
+        return round(len(recent) / RATE_SPAN, 1)
+
     def snapshot(self):
         return dict(self.stats, seq=self.seq, in_flight=self.flow.in_flight(),
-                    problem=self.problem, fps=self.fps)
+                    problem=self.problem, fps=self.fps, fps_actual=self.fps_actual(),
+                    capture_ms=None if self.capture_ms is None else round(self.capture_ms))
 
     # -- loop ------------------------------------------------------------
     def _end(self, reason):
@@ -328,7 +352,7 @@ class PreviewStreamer:
             self.log("INFO", f"remote_preview sending again session={self.session_id}")
 
     def step(self):
-        """One tick. Returns what happened: sent, same, slow, error, wait, stalled, stopped."""
+        """One tick. Returns what happened: sent, same, slow, dropped, error, wait, stalled, stopped."""
         if self._stop.is_set():
             return "stopped"
         now = self.clock()
@@ -343,6 +367,7 @@ class PreviewStreamer:
             # Slow line: no new picture until an older one arrived.
             self.stats["skipped_slow"] += 1
             return "slow"
+        started = self.clock()
         try:
             frame = self.capture(self.last_key)
         except Exception as exc:
@@ -359,6 +384,8 @@ class PreviewStreamer:
                 self.log("INFO", f"remote_preview link gone session={self.session_id}: {send_exc!r}")
                 return "stopped"
             return "error"
+        took = (self.clock() - started) * 1000.0
+        self.capture_ms = took if self.capture_ms is None else self.capture_ms * 0.8 + took * 0.2
         try:
             if self.problem:
                 self._status("")
@@ -372,12 +399,21 @@ class PreviewStreamer:
             for msg in messages:
                 if self._stop.is_set():
                     return "stopped"   # abort between parts; the receiver drops the rest
-                self.send(msg)
+                try:
+                    self.send(msg)
+                except link_sender.Dropped:
+                    # Input or clipboard had the line: skip this picture instead
+                    # of queueing behind them; the receiver drops its parts.
+                    self.flow.cancel(self.seq)
+                    self.stats["dropped"] += 1
+                    return "dropped"
         except Exception as exc:
             self._end(REASON_SEND_FAILED)
             self.log("INFO", f"remote_preview link gone session={self.session_id}: {exc!r}")
             return "stopped"
         self.last_key = frame["key"]
+        done = self.clock()
+        self._sent_at = [t for t in self._sent_at if done - t <= RATE_SPAN] + [done]
         self.stats["sent"] += 1
         self.stats["bytes"] += len(frame["jpeg"])
         return "sent"
@@ -401,7 +437,8 @@ class PreviewStreamer:
         self.log("INFO", f"remote_preview sending ended session={self.session_id} "
                          f"reason={self.ended or 'stopped'} sent={s['sent']} kb={s['bytes'] // 1024} "
                          f"unchanged={s['skipped_same']} skipped_slow={s['skipped_slow']} "
-                         f"capture_errors={s['capture_errors']}")
+                         f"dropped={s['dropped']} capture_errors={s['capture_errors']} "
+                         f"capture_ms={self.capture_ms or 0:.0f}")
 
 
 # ── Receiver statistics ─────────────────────────────────────────────

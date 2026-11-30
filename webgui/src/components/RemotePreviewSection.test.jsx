@@ -119,6 +119,11 @@ describe('RemotePreviewSection live state', () => {
       .toBe('Preview of PC-2 open: the screen of the other PC is locked.')
     expect(previewStateText({ state: 'idle', sending: { peer: 'PC-1', sent: 5, problem: '' } }))
       .toBe('Sending this screen to PC-1: 5 pictures, running.')
+    // Reached frame rate next to the set one (Viktor 29.11.).
+    expect(previewStateText({ state: 'streaming', peer: 'PC-2', fps_set: 24, receiving: { frames: 40, fps: 12.3, kb_per_s: 610.5 } }))
+      .toBe('Showing PC-2: 12.3 pictures per second (24 set), 610.5 KB/s, 40 pictures so far.')
+    expect(previewStateText({ state: 'idle', sending: { peer: 'PC-1', sent: 51, problem: '', fps: 24, fps_actual: 2.3, capture_ms: 335 } }))
+      .toBe('Sending this screen to PC-1: 51 pictures, 2.3 of 24 pictures per second (one picture takes 335 ms), running.')
     expect(previewStateText(undefined)).toBe('This FlowShift runtime reports no preview state (older version).')
   })
 })
