@@ -252,6 +252,25 @@ class StreamCaptureTests(unittest.TestCase):
         self.assertEqual(self.grabbed[-1]["left"], 0)
         self.assertEqual((third["width"], third["height"]), (960, 540))
 
+    def test_mouse_apart_leaves_the_arrow_out_and_names_the_area(self):
+        # Since 0.7.9 the source lays the mouse over the picture itself.
+        capture = pc.StreamCapture(dict(SETTINGS), lambda: MONITORS, lambda: self.cursor,
+                                   self.monitor_at, grab=self.grab, cursor=None)
+        first = capture(None)
+        self.assertEqual(first["rect"], MONITORS[1])
+        self.assertEqual(self.drawn, [])
+        # The mouse moves on the same monitor: same pixels, nothing to send.
+        self.cursor = (self.cursor[0] + 50, self.cursor[1])
+        self.assertIsNone(capture(first["key"]))
+        # Area around the mouse: a moved area is a new picture even with equal pixels.
+        crop = pc.StreamCapture(dict(SETTINGS, cursor_crop=True), lambda: MONITORS,
+                                lambda: self.cursor, self.monitor_at, grab=self.grab, cursor=None)
+        one = crop(None)
+        self.cursor = (self.cursor[0] + 50, self.cursor[1])
+        two = crop(one["key"])
+        self.assertIsNotNone(two)
+        self.assertGreater(two["rect"]["left"], one["rect"]["left"])
+
     def test_area_around_the_mouse(self):
         capture = self.capture(cursor_crop=True, max_width=960)
         frame = capture(None)

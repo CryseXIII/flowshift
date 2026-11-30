@@ -59,6 +59,33 @@ EXTENDED_KEY_VKS = {
 }
 
 
+# SendInput flags per wire mouse button (0 left, 1 right, 2 middle, 3 X1, 4 X2).
+_MOUSE_BUTTON_FLAGS = {
+    0: (0x0002, 0x0004),   # MOUSEEVENTF_LEFTDOWN / LEFTUP
+    1: (0x0008, 0x0010),   # RIGHTDOWN / RIGHTUP
+    2: (0x0020, 0x0040),   # MIDDLEDOWN / MIDDLEUP
+    3: (0x0080, 0x0100),   # XDOWN / XUP, mouseData XBUTTON1
+    4: (0x0080, 0x0100),   # XDOWN / XUP, mouseData XBUTTON2
+}
+
+
+def mouse_button_input(kind, button):
+    """``(dwFlags, mouseData)`` for an injected ``mousedown``/``mouseup``, else None.
+
+    The button comes from the other PC: anything but 0..4 is refused."""
+    if kind not in ("mousedown", "mouseup") or isinstance(button, bool):
+        return None
+    try:
+        button = int(button)
+    except (TypeError, ValueError):
+        return None
+    flags = _MOUSE_BUTTON_FLAGS.get(button)
+    if flags is None:
+        return None
+    data = button - 2 if button >= 3 else 0
+    return (flags[0] if kind == "mousedown" else flags[1]), data
+
+
 def is_extended_key(vk):
     """True if this virtual-key must carry KEYEVENTF_EXTENDEDKEY when injected."""
     try:
@@ -850,6 +877,8 @@ _EDGE_REJECT_HINTS = {
     "set_cursor_failed": "it could not place the mouse pointer",
     "invalid_edge": "the edge assignment is invalid",
     "timeout": "it did not answer within 3 seconds",
+    "controlled_by_you": "it was controlling this PC itself, so its mouse went back there "
+                         "instead (nobody moved this PC's own mouse)",
 }
 
 
@@ -1327,6 +1356,164 @@ def normalize_absolute(value, origin, size):
     span = max(1, int(size) - 1)
     norm = round((value - origin) * 65535 / span)
     return int(max(0, min(65535, norm)))
+
+
+# ── Relative moves of the controlling PC as real positions here ─────
+# Viktor 30.11.: on the controlled PC the pointer ended lower than the preview
+# showed. A relative SendInput move goes through this PC's own pointer speed
+# and "Enhance pointer precision" once more, after the controlling PC's mouse
+# already applied its own: fast moves went further than the hand. The target
+# therefore turns every received move into an absolute position (its real
+# pointer + dx/dy) and injects that, so the pointer moves 1:1 like on the
+# controlling PC.
+ABSOLUTE_TRUST_SECONDS = 0.1
+
+
+def absolute_from_pixel(value, origin, size):
+    """0..65535 SendInput coordinate that lands exactly on pixel ``value``.
+
+    Aims at the pixel's centre, so Windows' mapping (``n * size / 65536``)
+    gives back the same pixel; ``normalize_absolute`` can land one pixel off,
+    which a chain of moves would add up.
+    """
+    size = max(1, int(size))
+    norm = ((2 * (int(value) - int(origin)) + 1) * 65536) // (2 * size)
+    return int(max(0, min(65535, norm)))
+
+
+def pixel_from_absolute(norm, origin, size):
+    """Pixel Windows moves to for the 0..65535 coordinate ``norm`` (for tests and checks)."""
+    return int(origin) + (int(norm) * max(1, int(size))) // 65536
+
+
+def clamp_to_rect(x, y, rect):
+    """``(x, y)`` pushed inside ``rect`` (``left/top/width/height``); unchanged without a rect."""
+    if not isinstance(rect, dict):
+        return int(x), int(y)
+    left, top = int(rect.get("left", 0)), int(rect.get("top", 0))
+    right = left + max(1, int(rect.get("width", 1))) - 1
+    bottom = top + max(1, int(rect.get("height", 1))) - 1
+    return int(min(max(int(x), left), right)), int(min(max(int(y), top), bottom))
+
+
+class AbsoluteMoveTracker:
+    """Where a received relative move puts the pointer of this PC.
+
+    ``target(dx, dy, real, clamp)`` starts from the position this tracker
+    injected last when that was less than ``trust_seconds`` ago (Windows may
+    not have moved the pointer there yet, so ``real`` can still be the older
+    point), else from ``real`` (``GetCursorPos``: a local mouse, an
+    application or a ``SetCursorPos`` moved it in between). ``clamp(x, y)``
+    keeps the point on a monitor, like Windows does with a real mouse.
+    Returns ``(x, y)`` or ``None`` when no start point is known.
+    """
+
+    def __init__(self, trust_seconds=ABSOLUTE_TRUST_SECONDS, clock=time.monotonic):
+        self.trust_seconds = float(trust_seconds)
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._expected = None
+        self._at = 0.0
+
+    def reset(self):
+        with self._lock:
+            self._expected = None
+
+    def target(self, dx, dy, real, clamp=None):
+        now = self.clock()
+        with self._lock:
+            base = self._expected if (self._expected is not None
+                                      and now - self._at < self.trust_seconds) else real
+            if base is None:
+                return None
+            x, y = int(base[0]) + int(dx), int(base[1]) + int(dy)
+            if clamp is not None:
+                x, y = clamp(x, y)
+            self._expected = (int(x), int(y))
+            self._at = now
+            return self._expected
+
+
+class MoveTally:
+    """Sum of the relative moves of one control session (diagnosis at the edge switch).
+
+    ``reset(start, screen)`` at the entry: ``start`` is where the pointer of
+    the controlled PC was put, ``screen`` that PC's virtual screen. ``add``
+    counts every move; ``estimate()`` is where the moves alone put the
+    pointer (start + sum, held inside the screen step by step as a real
+    pointer is), ``None`` without a known start.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.reset()
+
+    def reset(self, start=None, screen=None):
+        with self._lock:
+            self.start = point_or_none(start)
+            self.screen = screen_or_none(screen)
+            self.dx = self.dy = self.moves = 0
+            self._pos = self.start
+
+    def add(self, dx, dy):
+        with self._lock:
+            self.dx += int(dx)
+            self.dy += int(dy)
+            self.moves += 1
+            if self._pos is not None:
+                self._pos = clamp_to_rect(self._pos[0] + int(dx), self._pos[1] + int(dy), self.screen)
+
+    def estimate(self):
+        with self._lock:
+            return self._pos
+
+    def snapshot(self):
+        with self._lock:
+            return {"start": list(self.start) if self.start else None,
+                    "estimate": list(self._pos) if self._pos else None,
+                    "dx": self.dx, "dy": self.dy, "moves": self.moves}
+
+
+def point_or_none(value):
+    """``(x, y)`` of a two-integer list/tuple from a peer, else ``None``."""
+    if isinstance(value, (list, tuple)) and len(value) == 2 and all(
+            isinstance(v, int) and not isinstance(v, bool) and abs(v) <= 1 << 20 for v in value):
+        return int(value[0]), int(value[1])
+    return None
+
+
+def screen_or_none(value):
+    """A screen rectangle from a peer (``left/top/width/height`` integers), else ``None``."""
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    for key in ("left", "top", "width", "height"):
+        v = value.get(key)
+        if not isinstance(v, int) or isinstance(v, bool) or abs(v) > 1 << 20:
+            return None
+        out[key] = v
+    return out if out["width"] >= 1 and out["height"] >= 1 else None
+
+
+def edge_return_diagnosis(reported, estimate, tally=None):
+    """One log sentence: estimated against reported pointer position at an edge switch.
+
+    ``reported`` is the real position the controlled PC measured,
+    ``estimate`` what the sum of the moves gives; ``tally`` a
+    ``MoveTally.snapshot()`` for the counts.
+    """
+    reported = point_or_none(list(reported) if reported else None)
+    estimate = point_or_none(list(estimate) if estimate else None)
+    parts = [f"reported {reported[0]},{reported[1]}" if reported else "reported position unknown"]
+    if estimate:
+        parts.append(f"estimated {estimate[0]},{estimate[1]}")
+    else:
+        parts.append("no estimate (start point unknown)")
+    if isinstance(tally, dict):
+        parts.append(f"from {tally.get('moves', 0)} move(s) sum dx={tally.get('dx', 0)} dy={tally.get('dy', 0)}")
+    if reported and estimate:
+        parts.append(f"difference {reported[0] - estimate[0]},{reported[1] - estimate[1]} px")
+    return ", ".join(parts)
 
 
 # ── Mouse smoothing / coalescing ────────────────────────────────────

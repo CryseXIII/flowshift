@@ -13,6 +13,14 @@ connection (the same framed JSON link as input and clipboard, no new port):
 - ``preview_ack``: the receiver has the complete picture ``seq``.
 - ``preview_status``: the sender cannot take a picture right now (screen
   locked, capture failed) or can again (empty reason).
+- ``preview_cursor`` (since 0.7.9, only when the request has
+  ``cursor_overlay``): the real mouse position of the target in its screen
+  pixels, sent apart from the pictures as soon as it moves (``CursorFeed``,
+  up to ``CURSOR_HZ`` times a second, ahead of picture parts on the link). The
+  pictures then leave the arrow out and carry ``rect`` (the captured area), so
+  the source lays the arrow over the picture at once instead of waiting for
+  the next picture (Viktor 30.11.: the preview showed the mouse in the middle
+  while it was already at the edge).
 
 Flow control (``FlowControl``): at most ``WINDOW`` pictures may be on the way
 without an ack. While the window is full the sender takes no new picture, so
@@ -38,7 +46,8 @@ import remote_preview as rprev
 PREVIEW_FRAME = "preview_frame"
 PREVIEW_ACK = "preview_ack"
 PREVIEW_STATUS = "preview_status"
-MESSAGE_TYPES = (PREVIEW_FRAME, PREVIEW_ACK, PREVIEW_STATUS)
+PREVIEW_CURSOR = "preview_cursor"
+MESSAGE_TYPES = (PREVIEW_FRAME, PREVIEW_ACK, PREVIEW_STATUS, PREVIEW_CURSOR)
 
 CHUNK_BYTES = 48 * 1024          # largest part a receiver accepts (all versions)
 SEND_CHUNK_BYTES = 16 * 1024     # parts sent since 0.7.9: input waits behind one at most
@@ -50,6 +59,9 @@ MAX_SIDE_PX = 8192
 WINDOW = 2
 STALL_SECONDS = 10.0
 CAPTURE_RETRY_SECONDS = 1.0
+MAX_COORD = 1 << 20              # screen pixels of a target (any sign)
+CURSOR_HZ = 60                   # preview_cursor at most this often
+CURSOR_KEEPALIVE = 1.0           # the unchanged position again after this long
 
 # preview_status reasons (besides "" = pictures come again).
 REASON_SCREEN_LOCKED = "screen_locked"
@@ -77,23 +89,46 @@ def _int_in(value, low, high):
 
 
 # ── Messages ────────────────────────────────────────────────────────
-def frame_messages(session_id, seq, jpeg, width, height, chunk_bytes=SEND_CHUNK_BYTES):
+def _rect_list(rect):
+    """``[left, top, width, height]`` of a captured area, or ``None``."""
+    if not isinstance(rect, dict):
+        return None
+    values = [rect.get(k) for k in ("left", "top", "width", "height")]
+    if not all(_int_in(v, -MAX_COORD, MAX_COORD) for v in values) or values[2] < 1 or values[3] < 1:
+        return None
+    return values
+
+
+def frame_messages(session_id, seq, jpeg, width, height, chunk_bytes=SEND_CHUNK_BYTES, rect=None):
     """All ``preview_frame`` parts of one picture, in sending order.
 
     Parts are ``chunk_bytes`` long, larger only so a picture never has more
-    than ``MAX_PARTS`` parts (what every receiver accepts).
+    than ``MAX_PARTS`` parts (what every receiver accepts). ``rect`` is the
+    captured area in screen pixels of the sender (for ``preview_cursor``);
+    older receivers ignore it.
     """
     if not jpeg or len(jpeg) > MAX_FRAME_BYTES:
         raise ValueError(f"picture size {len(jpeg or b'')} outside 1..{MAX_FRAME_BYTES} bytes")
     chunk_bytes = min(CHUNK_BYTES, max(int(chunk_bytes), -(-len(jpeg) // MAX_PARTS)))
     crc = zlib.crc32(jpeg) & 0xFFFFFFFF
     parts = -(-len(jpeg) // chunk_bytes)
-    return [{
-        "type": PREVIEW_FRAME, "session_id": session_id, "seq": seq,
-        "part": index, "parts": parts, "size": len(jpeg), "crc": crc,
-        "width": width, "height": height,
-        "data": base64.b64encode(jpeg[index * chunk_bytes:(index + 1) * chunk_bytes]).decode("ascii"),
-    } for index in range(parts)]
+    area = _rect_list(rect)
+    messages = []
+    for index in range(parts):
+        msg = {
+            "type": PREVIEW_FRAME, "session_id": session_id, "seq": seq,
+            "part": index, "parts": parts, "size": len(jpeg), "crc": crc,
+            "width": width, "height": height,
+            "data": base64.b64encode(jpeg[index * chunk_bytes:(index + 1) * chunk_bytes]).decode("ascii"),
+        }
+        if area is not None:
+            msg["rect"] = area
+        messages.append(msg)
+    return messages
+
+
+def build_cursor(session_id, x, y):
+    return {"type": PREVIEW_CURSOR, "session_id": session_id, "x": int(x), "y": int(y)}
 
 
 def build_ack(session_id, seq):
@@ -132,6 +167,10 @@ def parse_stream_message(msg):
         if reason != "" and not (isinstance(reason, str) and rprev._REASON_RE.match(reason)):
             return False, rprev.REASON_INVALID_MESSAGE
         fields["reason"] = reason
+    if kind == PREVIEW_CURSOR:
+        if not _int_in(msg.get("x"), -MAX_COORD, MAX_COORD) or not _int_in(msg.get("y"), -MAX_COORD, MAX_COORD):
+            return False, rprev.REASON_INVALID_MESSAGE
+        fields.update(x=msg["x"], y=msg["y"])
     if kind == PREVIEW_FRAME:
         size = msg.get("size")
         parts = msg.get("parts")
@@ -151,8 +190,17 @@ def parse_stream_message(msg):
             return False, rprev.REASON_INVALID_MESSAGE
         if not raw or len(raw) > CHUNK_BYTES:
             return False, rprev.REASON_INVALID_MESSAGE
+        rect = None
+        if "rect" in msg:
+            area = msg["rect"]
+            if not (isinstance(area, list) and len(area) == 4):
+                return False, rprev.REASON_INVALID_MESSAGE
+            rect = _rect_list(dict(zip(("left", "top", "width", "height"), area)))
+            if rect is None:
+                return False, rprev.REASON_INVALID_MESSAGE
         fields.update(part=msg["part"], parts=parts, size=size, crc=msg["crc"],
-                      width=msg["width"], height=msg["height"], data=raw)
+                      width=msg["width"], height=msg["height"], data=raw,
+                      rect=tuple(rect) if rect else None)
     return True, fields
 
 
@@ -183,7 +231,8 @@ class FrameAssembler:
         if seq <= self.last_done:
             self.dropped += 1
             return None
-        meta = (fields["parts"], fields["size"], fields["crc"], fields["width"], fields["height"])
+        meta = (fields["parts"], fields["size"], fields["crc"], fields["width"], fields["height"],
+                fields.get("rect"))
         if seq != self.seq:
             self.reset()
             if fields["part"] != 0:
@@ -206,7 +255,9 @@ class FrameAssembler:
             self.dropped += 1
             return None
         self.last_done = seq
-        return {"seq": seq, "jpeg": jpeg, "width": fields["width"], "height": fields["height"]}
+        rect = fields.get("rect")
+        return {"seq": seq, "jpeg": jpeg, "width": fields["width"], "height": fields["height"],
+                "rect": dict(zip(("left", "top", "width", "height"), rect)) if rect else None}
 
 
 # ── Sender: flow control ────────────────────────────────────────────
@@ -394,7 +445,7 @@ class PreviewStreamer:
                 return "same"
             self.seq += 1
             messages = frame_messages(self.session_id, self.seq, frame["jpeg"],
-                                      frame["width"], frame["height"])
+                                      frame["width"], frame["height"], rect=frame.get("rect"))
             self.flow.sent(self.seq)
             for msg in messages:
                 if self._stop.is_set():
@@ -439,6 +490,73 @@ class PreviewStreamer:
                          f"unchanged={s['skipped_same']} skipped_slow={s['skipped_slow']} "
                          f"dropped={s['dropped']} capture_errors={s['capture_errors']} "
                          f"capture_ms={self.capture_ms or 0:.0f}")
+
+
+# ── Sender: the mouse apart from the pictures ──────────────────────
+class CursorFeed:
+    """Send the real mouse position of the target as ``preview_cursor``.
+
+    ``cursor_pos()`` gives ``(x, y)`` in screen pixels (``GetCursorPos``) or
+    ``None``; ``send(msg)`` sends on the link and waits for it, so at most one
+    position is on the way and a slow line sends fewer, newer ones. A move is
+    sent at once (at most ``hz`` a second), an unchanged position again after
+    ``keepalive`` seconds. ``step()`` is one tick for tests.
+    """
+
+    def __init__(self, session_id, cursor_pos, send, hz=CURSOR_HZ, keepalive=CURSOR_KEEPALIVE,
+                 log=None, clock=time.monotonic):
+        self.session_id = session_id
+        self.cursor_pos = cursor_pos
+        self.send = send
+        self.interval = 1.0 / max(1, int(hz))
+        self.keepalive = float(keepalive)
+        self.log = log or (lambda level, text: None)
+        self.clock = clock
+        self.last = None
+        self.last_at = 0.0
+        self.sent = 0
+        self._stop = threading.Event()
+        self._thread = None
+
+    def step(self):
+        """One tick: ``sent``, ``same``, ``none`` or ``stopped`` (link gone)."""
+        if self._stop.is_set():
+            return "stopped"
+        try:
+            pos = self.cursor_pos()
+        except Exception:
+            pos = None
+        if not pos:
+            return "none"
+        pos = (int(pos[0]), int(pos[1]))
+        now = self.clock()
+        if pos == self.last and now - self.last_at < self.keepalive:
+            return "same"
+        try:
+            self.send(build_cursor(self.session_id, *pos))
+        except link_sender.Dropped:
+            return "same"
+        except Exception as exc:
+            self._stop.set()
+            self.log("DEBUG", f"remote_preview cursor feed ended session={self.session_id}: {exc!r}")
+            return "stopped"
+        self.last, self.last_at = pos, now
+        self.sent += 1
+        return "sent"
+
+    def start(self):
+        def run():
+            while not self._stop.is_set():
+                if self.step() == "stopped":
+                    break
+                self._stop.wait(self.interval)
+        self._thread = threading.Thread(target=run, name="preview-cursor", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout=1.0):
+        self._stop.set()
+        if self._thread and self._thread is not threading.current_thread():
+            self._thread.join(timeout)
 
 
 # ── Receiver statistics ─────────────────────────────────────────────

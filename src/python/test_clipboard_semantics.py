@@ -778,6 +778,13 @@ class ClipboardAnnouncementTests(unittest.TestCase):
             manager._on_manifest("peer-a", manifest)
             self.assertTrue(any(msg.get("type") == "clipboard_request_items" for msg in sent))
             sent.clear()
+            # Same run: already asked for, the history sync does not ask twice.
+            manager._on_manifest("peer-a", manifest)
+            self.assertFalse(any(msg.get("type") == "clipboard_request_items" for msg in sent))
+            manager.shutdown()
+            # After a restart the metadata-only item is asked for again.
+            manager = ClipboardManager(root, "local-device",
+                                       lambda identity, msg: sent.append(msg), settings)
             manager._on_manifest("peer-a", manifest)
             self.assertTrue(any(msg.get("type") == "clipboard_request_items" for msg in sent))
             manager.shutdown()
@@ -2507,13 +2514,20 @@ class TransferPreflightIntegrationTests(unittest.TestCase):
                     legacy = cp.build_request_items("peer-a", [item["item_id"]])
                     legacy.pop("final_ack")
                     manager._on_request("peer-a", legacy)
+                    # Default reason auto_sync: the history sync lane (0.7.9-dev.2).
                     queue.assert_called_once_with(
-                        "peer-a", item["item_id"], final_ack_requested=False)
+                        "peer-a", item["item_id"], final_ack_requested=False, background=True)
                     queue.reset_mock()
                     manager._on_request(
                         "peer-a", cp.build_request_items("peer-a", [item["item_id"]]))
                     queue.assert_called_once_with(
-                        "peer-a", item["item_id"], final_ack_requested=True)
+                        "peer-a", item["item_id"], final_ack_requested=True, background=True)
+                    queue.reset_mock()
+                    manager._on_request(
+                        "peer-a", cp.build_request_items("peer-a", [item["item_id"]],
+                                                         reason="manual_retry"))
+                    queue.assert_called_once_with(
+                        "peer-a", item["item_id"], final_ack_requested=True, background=False)
             finally:
                 manager.shutdown()
 

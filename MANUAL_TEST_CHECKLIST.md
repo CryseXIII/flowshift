@@ -560,6 +560,55 @@ North; auf B liegt A auf South. Beide PCs mit `0.7.4-dev.1` oder neuer.
       Ctrl+Alt+0: der Zeiger bleibt, wo er war. WebGUI `npm test`
       (`DisplayConfig.test.jsx`) und `npm run build`.
 
+### Test 9: Kante zurueck bei ungleicher Anordnung, Strg und Touchpad (`0.7.9-dev.4`)
+Aufbau wie bei Viktor am 30.11.: BOOK-Viktor hat LAPTOP-K85O4NIN unter Display
+Layout auf North, auf dem Laptop steht BOOK-Viktor auf East (nicht
+gespiegelt). Beide PCs mit `0.7.9-dev.4` oder neuer (ein Teil auch mit dem
+Laptop auf `0.7.8`, siehe unten).
+- [ ] Peers und Display Layout zeigen auf beiden PCs einen Hinweis, dass die
+      Anordnung nicht gespiegelt ist; auf BOOK-Viktor steht "Mirror
+      arrangement" (LAPTOP kaeme auf West), auf dem Laptop ebenso (BOOK-Viktor
+      kaeme auf South). Noch NICHT klicken.
+- [ ] Mit BOOK-Viktor ueber die Nordkante zum Laptop, dort die Maus an die
+      Ostkante: die Maus steht sofort auf BOOK-Viktor am Westrand auf gleicher
+      Hoehe, Klicks und Tasten wirken dort sofort, Vorschau zu. Event Log von
+      BOOK-Viktor: `edge home: the mouse left LAPTOP-K85O4NIN over its east
+      edge ...`; im Log beider PCs nie gleichzeitig `forwarding activated` auf
+      beiden Seiten, auf dem Laptop kein `edge-watch trigger`.
+- [ ] Dasselbe nach einem Hotkey-Wechsel (Ctrl+Alt+1) statt ueber die Kante.
+- [ ] Auf dem Laptop an West-, Nord- und Suedkante fahren: nichts passiert;
+      Rueckweg ueber die Suedkante (Eintrittskante) wie bisher.
+- [ ] Jemand am Laptop bewegt dessen eigene Maus an die Ostkante, waehrend
+      BOOK-Viktor ihn steuert: im Log des Laptops zuerst `fwd_control
+      request_deactivate sent`, dann `edge_enter sent`; BOOK-Viktor wird
+      gesteuert, seine Maus haengt nicht.
+- [ ] Laptop noch auf `0.7.8`: dieselbe Fahrt an die Ostkante: BOOK-Viktor
+      kommt nach Hause (`edge home`), der Laptop meldet `edge_enter rejected:
+      controlled_by_you` und uebernimmt NICHT; Klicks wirken auf BOOK-Viktor.
+- [ ] Auf BOOK-Viktor "Mirror arrangement" klicken: LAPTOP steht auf West, der
+      Hinweis verschwindet auf beiden PCs; die Fahrt nach Westen und zurueck
+      ueber die Ostkante des Laptops funktioniert.
+- [ ] Strg beim Steuern: Strg+C / Strg+V im Editor des Laptops, Strg+Klick in
+      einer Dateiliste, rechte Strg-Taste, Strg+Pfeil. Alles wirkt auf dem
+      Laptop, nichts auf BOOK-Viktor. Nach der Rueckkehr steht die Zeile
+      `forwarding deactivated (...); hook input while forwarding: key:physical=...`
+      im Log; steht dort `key:injected=...`, kam Strg von einem Tasten-Umleger
+      und wird jetzt mit uebertragen.
+- [ ] Touchpad von BOOK-Viktor beim Steuern: Bewegen, Tippen (Klick),
+      Zwei-Finger-Tippen (Rechtsklick), Zwei-Finger-Scrollen hoch/runter und
+      seitlich. Die Zeile `hook input while forwarding` nennt `mousemove`,
+      `wheel` und `hwheel`. Fehlt `wheel` trotz Scrollen, liefert das
+      Praezisions-Touchpad das Scrollen nicht an den Hook (offener Punkt in
+      `TODO_CURRENT.md`); Drei-/Vier-Finger-Gesten bleiben Windows-Gesten auf
+      BOOK-Viktor.
+- [ ] Seitentasten der Maus (Zurueck/Vor) beim Steuern wirken im Browser des
+      Laptops, nicht auf BOOK-Viktor.
+- [ ] Wachhund: waehrend BOOK-Viktor steuert, auf dem Laptop das Netzkabel/WLAN
+      kurz trennen: spaetestens nach 2 s `control watchdog: ... back to local
+      input here` im Event Log von BOOK-Viktor, Maus und Klicks lokal.
+- [ ] WebGUI `npm test` (`ArrangementHints.test.jsx`, `DisplayConfig.test.jsx`,
+      `PeersPanel.test.jsx`) und `npm run build`.
+
 ### Log-Groesse (`0.7.2-dev.1`)
 - [ ] WebGUI eine Stunde offen lassen: `flowshift.log` bekommt keine Zeilen
       `web_api: "GET /api/status ...` oder `GET /api/hotkeys` mehr (nur
@@ -822,6 +871,52 @@ Preview on on both, 24 pictures per second set.
       no key stays pressed; within a few seconds the notice "... connected
       again over WireGuard ..." comes, moving to the edge controls it again.
 
+## Clipboard history sync does not slow down control (`0.7.9-dev.2`)
+
+BOOK-Viktor and LAPTOP-K85O4NIN, both `0.7.9-dev.2` or newer, Remote Preview
+on, a well filled clipboard history on BOOK-Viktor (50+ entries, some
+pictures) that the laptop does not have yet, WireGuard as it is at home.
+
+- [ ] Connect, switch to the laptop at once and move the mouse there: it
+      reacts without delay, control is not ended, the preview window comes.
+      BOOK-Viktor's Settings > Clipboard shows under "Sync clipboard history on
+      connect" a line like "History sync running: 48 entries (3.1 MB) still to
+      sync, paused while you control the other PC" (on the laptop: "... paused
+      while this PC is controlled").
+- [ ] Return to BOOK-Viktor: the line counts down and disappears; the
+      laptop's history has the entries. Event Log: `clipboard history sync
+      with device:... : on, history N item(s) ...` per link, `clipboard
+      manifest from ...: missing=N (B bytes) history_sync=on`, `... paused
+      (control)` / `... goes on`, `... done: N received`; no `forwarding
+      deactivated (fail-safe)`, no transfer retried at once.
+- [ ] Settings > Clipboard: switch "Sync clipboard history on connect" off,
+      keep "Share clipboard while connected" on, save. Copy a text on
+      BOOK-Viktor, switch, paste on the laptop: it comes; older entries are
+      not fetched on the switch (manifest line says `history_sync=off`).
+
+## Controlled pointer where the preview shows it (`0.7.9-dev.3`)
+
+BOOK-Viktor controls LAPTOP-K85O4NIN over the screen edge, both `0.7.9-dev.3`
+or newer, Remote Preview on on both, "Enhance pointer precision" left as it is
+on both PCs.
+
+- [ ] Switch to the laptop, move slowly towards its return edge: the arrow in
+      the preview window follows the hand at once (not only with the next
+      picture), large and white with a black edge; the switch back happens
+      only when the arrow in the preview has reached the edge.
+- [ ] Fast and slow moves on the laptop feel the same as on BOOK-Viktor
+      (no faster run-away on quick flicks); a drag of a window and a text
+      selection with the mouse work as before.
+- [ ] Event Log after the return: BOOK-Viktor `edge return from
+      LAPTOP-K85O4NIN: reported x,y, estimated x,y, from N move(s) ...,
+      difference a,b px`, the laptop `edge return <edge> at the real pointer:
+      ...`; the difference is a few pixels at most (more only when the laptop's
+      own mouse or touchpad moved in between).
+- [ ] Return by hotkey: Event Log `control ended (hotkey): pointer moved
+      inwards ...` (before: misleadingly `edge return: ...`).
+- [ ] Laptop still on an older version: the preview still shows the arrow
+      (drawn into the picture), the switch works as before.
+
 ## Remote preview with picture (`0.7.7-dev.1`, [Karte 833](http://kanban.thegoodhunter.vps/tasks/833))
 
 Two Windows PCs, A (controls) and B (is controlled), both `0.7.7-dev.1` or
@@ -840,7 +935,7 @@ its `100.x`/VPN address, e.g. from outside the house).
       `streaming from B`, `first picture from B: WxH`; B: `accepted for A`,
       `sending started`.
 - [ ] Move B's mouse and type on B (through A): the window follows (mouse
-      arrow drawn in), typing and mouse on B are not slower than with the
+      arrow laid over the picture since `0.7.9-dev.3`), typing and mouse on B are not slower than with the
       preview off. The window never takes the focus: keys still go to B, a
       click where the window is goes through to B / to the window below on A.
 - [ ] Leave B's screen still for 10 s: Settings on B shows the number of

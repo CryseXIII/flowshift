@@ -55,6 +55,22 @@ _STREAM_V2_MAINTENANCE_INTERVAL_SECONDS = 1.0
 _STREAM_V2_LOG_INTERVAL_SECONDS = 5.0
 _STREAM_V2_LOG_KEYS_MAX = 256
 
+# History sync on connect (Viktor 30.11.: right after switching over, dozens of
+# history items went out at once, the clipboard sends timed out and were tried
+# again and again, and input lagged until forwarding ended). The receiving PC
+# asks for what it lacks (hash diff) in small portions, one portion at a time,
+# waits while someone controls a PC or the preview runs, and tries an item at
+# most SYNC_MAX_ATTEMPTS times with a growing pause.
+SYNC_PORTION_ITEMS = 4
+SYNC_PORTION_BYTES = 2 * 1024 * 1024
+SYNC_MAX_ATTEMPTS = 3
+SYNC_RETRY_BASE_S = 5.0
+SYNC_RETRY_MAX_S = 300.0
+SYNC_GIVE_UP_S = 30 * 60.0        # a given-up item is asked for again after this
+SYNC_PORTION_TIMEOUT_S = 30.0     # plus SYNC_PORTION_TIMEOUT_S per MiB; not counted while paused
+SYNC_TICK_S = 0.5
+SYNC_ATTEMPTS_MAX_KEYS = 4096
+
 # Update idle gate (Phase 3, section 23). Stage states that own uncommitted
 # transfer work and must block an update install.
 STREAM_V2_BUSY_STATES = frozenset((
@@ -74,11 +90,13 @@ UPDATE_IDLE_POLICY = "paused_and_waiting_reconnect_allow_update"
 
 class ClipboardManager:
     def __init__(self, store_root, device_id, send_fn, settings_fn, log_fn=None,
-                 open_channel_fn=None):
+                 open_channel_fn=None, busy_fn=None):
         self.store_root = store_root
         self.device_id = device_id
         self.send_fn = send_fn            # send_fn(identity, msg)
         self.settings_fn = settings_fn    # -> clipboard settings dict
+        # busy_fn() -> why the history sync waits now ("control", "preview") or "".
+        self.busy_fn = busy_fn
         # open_channel_fn(identity, channel_hello, timeout) -> connected socket
         # that already passed the JSON channel-ack barrier (stream_v2 data link).
         self.open_channel_fn = open_channel_fn
@@ -129,6 +147,15 @@ class ClipboardManager:
             retry_delay_ms=self._settings().get("clipboard_transfer_retry_delay_ms", 500),
             log_fn=self.log,
         )
+        # History sync (Viktor 30.11.): items a peer asked for with "auto_sync"
+        # are sent on their own lane, so a paused background item never holds
+        # up a paste; receiving side see _sync_pump.
+        self._sync_send_queue = ctt.TransferQueue(max_parallel=1, maxsize=64, log_fn=self.log)
+        self._sync_send_items = set()      # (identity, item_id) on the sync lane
+        self._sync = {}                    # identity -> backlog of the running history sync
+        self._sync_attempts = {}           # (identity, item_id) -> {"count", "next_at"}
+        self._sync_thread = None
+        self._sync_wake = threading.Event()
         self._cleanup_temp_roots()
 
     def _begin_local_operation(self):
@@ -332,11 +359,252 @@ class ClipboardManager:
         except Exception as exc:  # defensive: a peer link must never fail on resume scans
             self.log("WARN", f"stream_v2 outgoing resume failed peer={device_id}: "
                              f"{type(exc).__name__}")
+        try:
+            self.log("INFO", self.history_sync_connect_line(identity))
+        except Exception as exc:  # diagnosis only
+            self.log("DEBUG", f"clipboard history sync note failed: {exc}")
 
     def on_peer_disconnected(self, device_id):
         self._update_provider_state(device_id, "offline")
+        identity = f"device:{device_id}"
         with self._lock:
-            self._peer_strategies.pop(f"device:{device_id}", None)
+            self._peer_strategies.pop(identity, None)
+            # The link is gone, so are the requested transfers; the next
+            # manifest builds the backlog again (attempt counts stay).
+            dropped = self._sync.pop(identity, None)
+        if dropped and (dropped["order"] or dropped["outstanding"]):
+            self.log("INFO", f"clipboard history sync with {identity} stopped: link closed, "
+                             f"{len(dropped['order'])} item(s) still pending")
+
+    # ── history sync on connect: paced, in the background ───────────
+    def _sync_enabled(self):
+        s = self._settings()
+        return bool(s.get("enabled", True)) and bool(s.get("sync_on_activate", True)) \
+            and not bool(s.get("manual_only", False))
+
+    def _sync_busy(self):
+        if self.busy_fn is None:
+            return ""
+        try:
+            return str(self.busy_fn() or "")
+        except Exception:
+            return ""
+
+    def history_sync_connect_line(self, identity):
+        """One diagnosis line per link: history sync on/off, history size, what is pending."""
+        st = self.store(identity)
+        items = st.list_items()
+        with self._lock:
+            entry = self._sync.get(identity)
+            pending = list(entry["order"]) if entry else []
+            sizes = dict(entry["sizes"]) if entry else {}
+        return (f"clipboard history sync with {identity}: "
+                f"{'on' if self._sync_enabled() else 'off'}, history {len(items)} item(s) "
+                f"{sum(int(it.get('size', 0) or 0) for it in items)} bytes, "
+                f"pending {len(pending)} item(s) {sum(sizes.get(i, 0) for i in pending)} bytes")
+
+    def _sync_enqueue(self, identity, profile_id, item_sizes):
+        """Take the items a manifest showed missing into the backlog of ``identity``."""
+        now = time.monotonic()
+        with self._lock:
+            entry = self._sync.get(identity)
+            if entry is None:
+                entry = {"profile_id": profile_id, "order": [], "sizes": {},
+                         "outstanding": {}, "paused": "", "received": 0,
+                         "given_up": 0, "started_at": time.time(), "last_step": now}
+                self._sync[identity] = entry
+            entry["profile_id"] = profile_id
+            added = 0
+            for iid, size in item_sizes:
+                if iid in entry["sizes"]:
+                    continue
+                entry["order"].append(iid)
+                entry["sizes"][iid] = max(0, int(size or 0))
+                added += 1
+        if added:
+            self._sync_start_thread()
+        return added
+
+    def _sync_start_thread(self):
+        with self._lock:
+            if self._shutting_down:
+                return
+            if self._sync_thread is not None and self._sync_thread.is_alive():
+                self._sync_wake.set()
+                return
+            self._sync_thread = threading.Thread(target=self._sync_loop,
+                                                 name="clipboard-history-sync", daemon=True)
+            self._sync_thread.start()
+
+    def _sync_loop(self):
+        while True:
+            try:
+                self.sync_pump()
+            except Exception as exc:  # the sync must never take anything else down
+                self.log("WARN", f"clipboard history sync step failed: {exc!r}")
+            with self._lock:
+                if self._shutting_down or not self._sync:
+                    self._sync_thread = None
+                    return
+            self._sync_wake.wait(SYNC_TICK_S)
+            self._sync_wake.clear()
+
+    def sync_pump(self, now=None):
+        """One step for every peer with a backlog (also called right after a transfer ends)."""
+        with self._lock:
+            identities = list(self._sync)
+        if not identities:
+            return
+        busy = self._sync_busy()
+        for identity in identities:
+            self._sync_step(identity, busy, time.monotonic() if now is None else now)
+
+    def _sync_note_failure_locked(self, identity, entry, iid, now, why):
+        key = (identity, iid)
+        attempt = self._sync_attempts.setdefault(key, {"count": 0, "next_at": 0.0})
+        attempt["count"] += 1
+        if attempt["count"] >= SYNC_MAX_ATTEMPTS:
+            attempt["next_at"] = now + SYNC_GIVE_UP_S
+            if iid in entry["sizes"]:
+                entry["order"] = [i for i in entry["order"] if i != iid]
+                entry["sizes"].pop(iid, None)
+                entry["given_up"] += 1
+            return (f"clipboard history sync with {identity}: gave up {iid} after "
+                    f"{attempt['count']} attempt(s) ({why}); paste fetches it when needed")
+        delay = min(SYNC_RETRY_MAX_S, SYNC_RETRY_BASE_S * (2 ** (attempt["count"] - 1)))
+        attempt["next_at"] = now + delay
+        if len(self._sync_attempts) > SYNC_ATTEMPTS_MAX_KEYS:
+            for old in list(self._sync_attempts)[:len(self._sync_attempts) - SYNC_ATTEMPTS_MAX_KEYS]:
+                self._sync_attempts.pop(old, None)
+        return (f"clipboard history sync with {identity}: {iid} failed ({why}), "
+                f"attempt {attempt['count']}/{SYNC_MAX_ATTEMPTS}, next try in {delay:g} s")
+
+    def _sync_step(self, identity, busy, now):
+        st = self.store(identity)
+        notes = []
+        with self._lock:
+            entry = self._sync.get(identity)
+            if entry is None:
+                return
+            elapsed = max(0.0, now - entry["last_step"])
+            entry["last_step"] = now
+            # 1) Settle the portion on its way.
+            for iid in list(entry["outstanding"]):
+                item = st.get_item(iid)
+                job = self._jobs.get(self._jobs_by_item.get(iid)) if iid in self._jobs_by_item else None
+                if item is None or item.get("available"):
+                    entry["outstanding"].pop(iid, None)
+                    if iid in entry["sizes"]:
+                        entry["order"] = [i for i in entry["order"] if i != iid]
+                        entry["sizes"].pop(iid, None)
+                    if item is not None:
+                        entry["received"] += 1
+                        self._sync_attempts.pop((identity, iid), None)
+                    continue
+                # Failed only if a transfer started after the request (not an old one).
+                failed = (job is not None and job.direction in ("receive", "incoming")
+                          and job.status == ctt.TransferStatus.failed
+                          and job.transfer_id != entry["outstanding"][iid]["job_before"])
+                # Files come as stream_v2: once its incoming stage was seen and is
+                # gone or ended, the item is settled (cancelled: not tried again).
+                out = entry["outstanding"][iid]
+                stages = [str(getattr(rec["stage"], "state", "") or "")
+                          for rec in self._stream_v2_sessions.values()
+                          if rec.get("direction") == "incoming"
+                          and getattr(rec["stage"], "item_id", None) == iid]
+                live = [s for s in stages if s not in STREAM_V2_TERMINAL_STATES]
+                if live:
+                    out["seen_v2"] = True
+                elif out.get("seen_v2") and not failed:
+                    entry["outstanding"].pop(iid, None)
+                    if "failed" in stages:
+                        notes.append(self._sync_note_failure_locked(
+                            identity, entry, iid, now, "file transfer failed"))
+                    else:
+                        entry["order"] = [i for i in entry["order"] if i != iid]
+                        entry["sizes"].pop(iid, None)
+                        notes.append(f"clipboard history sync with {identity}: {iid} "
+                                     "file transfer ended (cancelled), not asked for again")
+                    continue
+                if not busy:
+                    out["budget"] -= elapsed
+                if failed or out["budget"] <= 0:
+                    entry["outstanding"].pop(iid, None)
+                    notes.append(self._sync_note_failure_locked(
+                        identity, entry, iid, now, job.error if failed else "no answer in time"))
+            # 2) Pause while input or the preview needs the line.
+            if busy != entry["paused"]:
+                notes.append(f"clipboard history sync with {identity} "
+                             + (f"paused ({busy}), {len(entry['order'])} item(s) pending" if busy
+                                else f"goes on, {len(entry['order'])} item(s) pending"))
+                entry["paused"] = busy
+            if busy or entry["outstanding"]:
+                portion = []
+            elif not entry["order"]:
+                portion = None
+            else:
+                portion, budget = [], 0
+                for iid in entry["order"]:
+                    attempt = self._sync_attempts.get((identity, iid))
+                    if attempt and attempt["next_at"] > now:
+                        continue
+                    size = entry["sizes"].get(iid, 0)
+                    if portion and (len(portion) >= SYNC_PORTION_ITEMS
+                                    or budget + size > SYNC_PORTION_BYTES):
+                        break
+                    portion.append(iid)
+                    budget += size
+                for iid in portion:
+                    size_mib = entry["sizes"].get(iid, 0) / (1024.0 * 1024.0)
+                    entry["outstanding"][iid] = {
+                        "job_before": self._jobs_by_item.get(iid),
+                        "budget": SYNC_PORTION_TIMEOUT_S * (1.0 + size_mib)}
+            if portion is None:
+                self._sync.pop(identity, None)
+                notes.append(f"clipboard history sync with {identity} done: "
+                             f"{entry['received']} received, {entry['given_up']} given up")
+            profile_id = entry["profile_id"]
+        for note in notes:
+            self.log("INFO", note)
+        if not portion:
+            return
+        try:
+            self.send_fn(identity, cbp.build_request_items(profile_id, portion, True, "auto_sync"))
+        except Exception as exc:
+            # A failed request never breaks the link or the control: try later.
+            with self._lock:
+                entry = self._sync.get(identity)
+                lines = []
+                if entry is not None:
+                    for iid in portion:
+                        entry["outstanding"].pop(iid, None)
+                        lines.append(self._sync_note_failure_locked(
+                            identity, entry, iid, now, f"request not sent: {exc}"))
+            for line in lines:
+                self.log("INFO", line)
+            return
+        self.log("DEBUG", f"clipboard history sync with {identity}: asked for {len(portion)} "
+                          f"item(s), {len(entry['order']) - len(portion)} more pending")
+
+    def history_sync_snapshot(self):
+        """Per peer: pending items and bytes, paused why, received/given up (WebGUI)."""
+        with self._lock:
+            out = {}
+            for identity, entry in self._sync.items():
+                out[identity] = {
+                    "pending_items": len(entry["order"]),
+                    "pending_bytes": sum(entry["sizes"].get(i, 0) for i in entry["order"]),
+                    "in_progress": len(entry["outstanding"]),
+                    "paused": entry["paused"],
+                    "received": entry["received"],
+                    "given_up": entry["given_up"],
+                    "started_at": entry["started_at"],
+                }
+        return {"enabled": self._sync_enabled(), "running": bool(out),
+                "pending_items": sum(v["pending_items"] for v in out.values()),
+                "pending_bytes": sum(v["pending_bytes"] for v in out.values()),
+                "paused": next((v["paused"] for v in out.values() if v["paused"]), ""),
+                "peers": out}
 
     # ── clipboard transfer strategy negotiated per live peer link ─────
     def set_peer_transfer_strategy(self, identity, strategy):
@@ -765,6 +1033,12 @@ class ClipboardManager:
             self._stream_v2_sessions[str(transfer_id)] = {
                 "identity": identity, "stage": stage, "direction": direction,
                 "last_state": str(getattr(stage, "state", "") or "")}
+            if direction == "incoming":
+                # History sync: this item is on its way as stream_v2 (see _sync_step).
+                item_id = getattr(stage, "item_id", None)
+                for entry in self._sync.values():
+                    if item_id in entry["outstanding"]:
+                        entry["outstanding"][item_id]["seen_v2"] = True
 
     def unregister_stream_v2_session(self, transfer_id):
         with self._lock:
@@ -1540,7 +1814,7 @@ class ClipboardManager:
         return ctt.check_disk_space(st.dir, required)
 
     def _queue_send_item(self, identity, item_id, resume_from=0, send_start=True,
-                         transfer_id=None, final_ack_requested=False):
+                         transfer_id=None, final_ack_requested=False, background=False):
         if not self._begin_local_operation():
             return None
         try:
@@ -1549,7 +1823,7 @@ class ClipboardManager:
             if not item:
                 return None
             data_size = int(item.get("size", 0) or 0)
-            chunk_size = cbp.safe_chunk_size()
+            chunk_size = cbp.link_chunk_size(data_size)
             chunk_count = cbm.chunk_count(data_size, chunk_size)
             previous_job = self._job_for_item(item_id) if not send_start else None
             job = self._make_job_from_item(identity, item, "send",
@@ -1559,14 +1833,28 @@ class ClipboardManager:
             if previous_job is not None and previous_job.transfer_id == job.transfer_id:
                 job.retry_count = previous_job.retry_count
             job.final_ack_requested = bool(final_ack_requested)
+            job.background = bool(background)
+            key = (identity, item_id)
 
             def _work(current_job):
-                self._send_transfer(identity, item_id, current_job, resume_from=resume_from,
-                                    send_start=send_start)
+                try:
+                    self._send_transfer(identity, item_id, current_job, resume_from=resume_from,
+                                        send_start=send_start)
+                finally:
+                    if background:
+                        with self._lock:
+                            self._sync_send_items.discard(key)
 
-            queued = self._transfer_queue.submit(
+            lane = self._sync_send_queue if background else self._transfer_queue
+            if background:
+                with self._lock:
+                    self._sync_send_items.add(key)
+            queued = lane.submit(
                 job, _work, block=not send_start, timeout=1.0 if not send_start else None)
             if not queued:
+                if background:
+                    with self._lock:
+                        self._sync_send_items.discard(key)
                 ctt.mark_failed(job, "transfer queue full")
             return job
         finally:
@@ -1893,6 +2181,8 @@ class ClipboardManager:
                 self._on_resume(identity, msg)
             elif t in ctv2.CONTROL_LINK_TYPES:
                 self._on_stream_v2_control(identity, msg)
+            if t in (cbp.T_COMPLETE, cbp.T_ERROR) and identity in self._sync:
+                self.sync_pump()   # next portion of the history sync right away
             return True
         except Exception as exc:
             self.log("WARN", f"rejected invalid clipboard message from {identity}: {exc}")
@@ -2093,16 +2383,26 @@ class ClipboardManager:
                 continue
             ready_to_request.append(iid)
 
-        if ready_to_request:
-            self.send_fn(identity, cbp.build_request_items(
-                parsed["profile_id"], ready_to_request, True, "auto_sync"))
+        # Only what this PC lacks (hash diff above), asked for in small portions
+        # by the history sync (_sync_step), never all at once.
+        sync_on = self._sync_enabled()
+        missing_bytes = sum(int((self._remote_meta[identity].get(iid) or {}).get("size", 0) or 0)
+                            for iid in ready_to_request)
+        if ready_to_request and sync_on:
+            self._sync_enqueue(identity, parsed["profile_id"], [
+                (iid, (self._remote_meta[identity].get(iid) or {}).get("size", 0))
+                for iid in ready_to_request])
         # Report what we will do.
         self.send_fn(identity, cbm.build_sync_result(
             received=0, skipped_existing=diff["skipped_existing"],
             manual_required=len(diff["manual_required"]), failed=len(failed_disk)))
         self.log("INFO", f"clipboard manifest from {identity}: "
-                         f"request={len(ready_to_request)} skip={diff['skipped_existing']} "
+                         f"missing={len(ready_to_request)} ({missing_bytes} bytes) "
+                         f"history_sync={'on' if sync_on else 'off'} "
+                         f"skip={diff['skipped_existing']} "
                          f"manual={len(diff['manual_required'])} blocked={len(failed_disk)}")
+        if ready_to_request and sync_on:
+            self.sync_pump()
 
     def request_items(self, identity, item_ids, reason="manual_retry"):
         if not self._begin_local_operation():
@@ -2121,14 +2421,19 @@ class ClipboardManager:
         if not req:
             return
         st = self.store(identity)
+        background = req.get("reason") == "auto_sync"
         for iid in req["item_ids"]:
             it = st.get_item(iid)
             if it:
                 if self._stream_v2_eligible(identity, it):
                     if self.start_stream_v2_send(identity, iid) is not None:
                         continue
+                if background:
+                    with self._lock:
+                        if (identity, iid) in self._sync_send_items:
+                            continue   # already on the sync lane: an old receiver asked again
                 self._queue_send_item(
-                    identity, iid, final_ack_requested=req["final_ack"])
+                    identity, iid, final_ack_requested=req["final_ack"], background=background)
             else:
                 self.send_fn(identity, cbp.build_transfer_error(
                     "-", iid, cbp.ERR_NOT_FOUND, "item/data not present"))
@@ -2160,7 +2465,7 @@ class ClipboardManager:
                     job.transfer_id, item_id, cbp.ERR_NOT_FOUND, "item/data not present"))
                 return
 
-            cs = cbp.safe_chunk_size()
+            cs = cbp.link_chunk_size(source.total_bytes)
             chunk_count = cbm.chunk_count(source.total_bytes, cs)
             job.total_bytes = source.total_bytes
             job.chunk_count = chunk_count
@@ -2236,6 +2541,7 @@ class ClipboardManager:
 
             start_index = max(0, int(resume_from))
             for c in source.iter_chunks(cs, start_index=start_index):
+                self._sync_lane_wait(identity, item_id, job)
                 if job.status == ctt.TransferStatus.cancelled:
                     return
                 piece = c["data"]
@@ -2341,6 +2647,25 @@ class ClipboardManager:
                     source.cleanup()
                 except Exception:
                     pass
+
+    def _sync_lane_wait(self, identity, item_id, job):
+        """A history-sync item waits between its chunks while input or the preview needs the line."""
+        if not getattr(job, "background", False):
+            return
+        paused_at = None
+        while True:
+            busy = self._sync_busy()
+            with self._lock:
+                stop = self._shutting_down
+            if not busy or stop or job.status == ctt.TransferStatus.cancelled:
+                if paused_at is not None:
+                    self.log("INFO", f"clipboard history item {item_id} -> {identity} goes on "
+                                     f"after {time.monotonic() - paused_at:.1f} s")
+                return
+            if paused_at is None:
+                paused_at = time.monotonic()
+                self.log("INFO", f"clipboard history item {item_id} -> {identity} paused ({busy})")
+            time.sleep(0.2)
 
     def _send_completion_if_admitted(self, identity, message):
         with self._completion_send_lock:
@@ -2533,12 +2858,13 @@ class ClipboardManager:
         ctt.mark_retry(job, error=f"resume requested from {next_index}")
         if ctt.should_retry(job):
             self.log("INFO", f"clipboard resume requested by {identity} from index {next_index}")
-            self._transfer_queue.cancel(
+            background = bool(getattr(job, "background", False))
+            (self._sync_send_queue if background else self._transfer_queue).cancel(
                 parsed["transfer_id"], "receiver requested transfer resume")
             self._queue_send_item(
                 identity, item_id, resume_from=next_index, send_start=False,
                 transfer_id=parsed["transfer_id"],
-                final_ack_requested=job.final_ack_requested)
+                final_ack_requested=job.final_ack_requested, background=background)
         else:
             ctt.mark_failed(job, error=f"resume limit reached from {next_index}")
             self.log("WARN", f"clipboard resume limit reached for {item_id}")
@@ -3240,6 +3566,7 @@ class ClipboardManager:
             self._jobs_by_item.pop(item_id, None)
         for transfer_id in cancelled_ids:
             self._transfer_queue.cancel(transfer_id, "clipboard item removed")
+            self._sync_send_queue.cancel(transfer_id, "clipboard item removed")
         for transfer_id, entry in cleanup_entries:
             with entry["io_lock"]:
                 try:
@@ -3386,6 +3713,9 @@ class ClipboardManager:
             if status in blocking_statuses:
                 status_counts[status] = status_counts.get(status, 0) + 1
         queue_activity = self._transfer_queue.activity_snapshot()
+        sync_lane = self._sync_send_queue.activity_snapshot()
+        if sync_lane.get("blocking"):
+            queue_activity = dict(queue_activity, blocking=True, sync_lane=sync_lane)
         blocking_jobs = sum(status_counts.values())
         # Update idle gate: V2 stages join the legacy blockers. Failure of the
         # V2 accounting must never hide the legacy answer, so fall back to it.
@@ -3460,6 +3790,11 @@ class ClipboardManager:
 
         queue_complete = self._transfer_queue.shutdown(
             timeout=max(0.0, deadline - time.monotonic()), cancel_pending=True)
+        queue_complete = self._sync_send_queue.shutdown(
+            timeout=max(0.0, deadline - time.monotonic()), cancel_pending=True) and queue_complete
+        with self._lock:
+            self._sync.clear()
+        self._sync_wake.set()
         self._shutdown_stream_v2_sessions(deadline)
 
         with self._lock:

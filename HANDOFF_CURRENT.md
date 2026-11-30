@@ -2,9 +2,174 @@
 
 ## Release state
 
-- Current version: `0.7.9-dev.1` (`v0.7.8` is published, LAPTOP-K85O4NIN
+- Current version: `0.7.9-dev.4` (`v0.7.8` is published, LAPTOP-K85O4NIN
   runs it since 29.11. 11:55; main goes on towards `v0.7.9`, raised with
   `scripts/bump_dev_version.py`). Task
+  `flowshift-kante-zurueck-bei-ungleicher-anordnung` (Viktor 30.11. 06:23,
+  BOOK-Viktor `0.7.8-dev.5` has LAPTOP North, the laptop `0.7.8` has
+  BOOK-Viktor East). Built on main `0.7.9-dev.3`
+  (`flowshift-zeiger-rueckkehr-zu-frueh`, below):
+  - Dead state, confirmed in code: the laptop's edge watcher started its own
+    switch from the pointer BOOK-Viktor was driving (east -> BOOK-Viktor).
+    Its `edge_enter` came first; BOOK-Viktor accepted as target, then the
+    laptop's `fwd_control request_deactivate` made `deactivate_forward`
+    cancel that brand-new target session (it cancelled every session). The
+    `edge_cancel` reached the laptop before its own session existed, so the
+    laptop forwarded anyway (06:30:57/06:31:13 "device is forwarding to us"):
+    both sides "active", nobody at the laptop.
+  - New pure module `edge_handover.py`: `controlled_edge_decision` (entry
+    edge -> `edge_return`; edge leading to the controlling PC -> `edge_home`;
+    a person at this PC, own mouse moved < 0.5 s -> takeover; else nothing),
+    `incoming_enter_decision` (controller gets `edge_enter` from the PC it
+    drives: forwarded movement < 0.5 s -> home + reject `controlled_by_you`,
+    else takeover after stopping), `home_edge` (opposite of the exit edge),
+    `ControlWatchdog` (both forwarding 1.5 s, no usable link 2 s, hooks left
+    1.5 s -> local; target session without control 4 s -> cleared;
+    `edge_home` unanswered 1.5 s -> `fwd_control request_deactivate`; one
+    WARN line each), arrangement (`wire_edges`, `arrangement_mismatch`,
+    `mirror_layout`), `hook_origin` + `InputOriginStats`.
+  - `tray.py`: `edge_watcher` -> `_edge_watch_once(pos, now)` (testable),
+    `_controlled_edge_step`, `_send_edge_home`, `_come_home`,
+    `_handle_edge_home`, `_watchdog_tick`, `mirror_arrangement`;
+    `deactivate_forward` ends only an own source session (`_HOME_REASONS`
+    keep the placed pointer); `_start_source_edge_session_impl` asks the
+    controlling peer to stop BEFORE `edge_enter` and drops a session the
+    other side cancelled before the ack (`_note_edge_cancelled`);
+    `fwd_state active=false` releases keys injected here; hello carries
+    `display_edges`, `layout_info` on change; capabilities `edge_home`,
+    `input_extra_buttons`. `POST /api/display/mirror`, status
+    `peers[].arrangement`, `edge_switching.arrangement_mismatches`; WebGUI
+    `ArrangementHints.jsx` on Peers and Display Layout ("Mirror arrangement").
+  - Ctrl and touchpad: the hooks left every event with an injected flag
+    local, and the keyboard used the mouse bit values (`LLMHF_INJECTED` was
+    0x10). Keys from a remapper and touchpad input from a driver helper never
+    reached the other PC. Now only FlowShift's own signature (and touch/pen
+    promoted mouse) stays local (`hook_origin`). New: side buttons (wire
+    `button` 3/4) and `hwheel` (touchpad sideways scroll) to peers with
+    `input_extra_buttons` (else swallowed); `rm.mouse_button_input` validates
+    the button; modifiers re-read when the hooks start (`reset_mods`); the
+    always-on mouse hook reads `istate.active` without the lock (a click
+    must never wait for another thread: plausible cause of "moves but no
+    click", not proven). Not proven from the log which of these hit
+    BOOK-Viktor; `forwarding deactivated (...); hook input while forwarding:
+    ...` names it next time. Precision-touchpad two-finger scroll and
+    gestures may not reach a low-level hook at all (Windows sends them
+    through DirectManipulation): open in `TODO_CURRENT.md`.
+  - Installer `RequiredProgramFiles`, `packaging/build_release.ps1`,
+    `test_release_packaging.ps1` list `edge_handover.py`. No port, setting
+    or dependency.
+  - Tests: new `test_edge_handover.py` (decisions, watchdog, arrangement,
+    hook origin, both PCs as a small model with Viktor's arrangement),
+    `test_tray_edge_handover.py` (real `peer_handler` over a socket pair in
+    both roles: home, `controlled_by_you` after `fwd_state`, takeover order,
+    target session kept, watchdog, cancel before start, hooks with injected
+    Ctrl/touchpad, side buttons/hwheel, mirror). WebGUI
+    `ArrangementHints.test.jsx` and `vite build` not run here. Open:
+    `MANUAL_TEST_CHECKLIST.md` "Test 9".
+- Previous: `0.7.9-dev.3`. Task `flowshift-zeiger-rueckkehr-zu-frueh`
+  (Viktor 30.11.: controlling LAPTOP-K85O4NIN from BOOK-Viktor, the switch
+  back came while the preview still showed the pointer in the middle). Built
+  on main `0.7.9-dev.2`:
+  - Causes found in code: (a) the target injected every received relative
+    move as `MOUSEEVENTF_MOVE`; Windows runs that through the target's pointer
+    speed and "Enhance pointer precision" again, after the source's own
+    acceleration (the hook deltas are already accelerated): fast moves ran
+    ahead, the pointer was lower than the hand meant. (b) The preview drew the
+    arrow into the picture at capture time, so it came only with the next
+    picture (capture + JPEG + transfer, window of 2), small after scaling.
+    Not a cause: the edge decision already runs on the target with
+    `GetCursorPos`; coalescing keeps the sum; TCP loses nothing silently.
+    The four log lines `edge return: pointer moved inwards ...` were not edge
+    returns at all: that line came only from `deactivate_forward` with another
+    reason (hotkey, cancel, lost link); it now says `control ended (<reason>):
+    pointer moved inwards ...`.
+  - Target: `tray.inject` turns a relative move into an absolute position
+    (`rm.AbsoluteMoveTracker`: last injected point within 0.1 s, else
+    `GetCursorPos`; reset by `_set_cursor_pos`; `_clamp_to_monitor`), injected
+    with `MOUSEEVENTF_ABSOLUTE|VIRTUALDESK` and `rm.absolute_from_pixel`
+    (pixel centre; `normalize_absolute` can land one pixel off). Without a
+    position the move stays relative. Raw-input programs (games) on the target
+    now see absolute moves.
+  - Diagnosis: `rm.MoveTally` on both sides (`_received_moves` reset at
+    `edge_enter` with the entry point, `_sent_moves` at the edge start from
+    the new ack fields `entry_point`/`target_screen`, reset without start by
+    hotkey). `edge_return` carries `pointer`/`target_screen`; log lines
+    `edge return <edge> at the real pointer: reported .., estimated .., from N
+    move(s) sum .., difference .. px` (target) and `edge return from <PC>:
+    ...` (source), `rm.edge_return_diagnosis`.
+  - Preview: `preview_request.cursor_overlay` (true since now); such a target
+    leaves the arrow out (`StreamCapture(cursor=None)`), names the captured
+    area in every frame part (`rect`, also in the picture key) and runs
+    `preview_stream.CursorFeed` (`preview_cursor {x, y}` on every move, at most
+    60/s, keepalive 1 s, `PRIO_CONTROL`, stopped with the stream). The source
+    `PreviewWindow.cursor` repaints the cached picture with a larger arrow
+    (`preview_window.cursor_point`, `finish`) at once. Older targets: arrow in
+    the picture as before; older sources never get `preview_cursor`.
+  - Tests: new `test_pointer_position.py` (pixel round trip on every pixel
+    of 1920/1080/7680/2160/1366, tracker with a fixed clock, tally and
+    diagnosis line, productive `tray.inject` against an accelerating pointer
+    stand-in also with `GetCursorPos` one move behind: exact, the old relative
+    way > 300 px lower); `test_preview_stream` (rect, cursor message,
+    `CursorFeed`), `test_preview_window` (`cursor_point`, arrow; the Pillow
+    case skips without Pillow), `test_preview_capture`, `test_remote_preview`,
+    `test_tray_remote_preview` (mouse apart on both sides, old source, source
+    diagnosis line), `test_manual_peer_edge` (ack fields). No new file for
+    installer/packaging (only a test), no new setting or port.
+  - Open: `MANUAL_TEST_CHECKLIST.md` "Controlled pointer where the preview
+    shows it" on both PCs (needs Windows).
+- Previous: `0.7.9-dev.2`. Task
+  `flowshift-clipboard-abgleich-bremst-steuerung` (Viktor 30.11., log of
+  BOOK-Viktor 29.11. 12:14: dozens of `clipboard transfer sent` right after
+  the switch, then `clipboard send failed: timed out`, the same transfers
+  again and again, `forwarding deactivated (fail-safe)`). Built on the
+  working tree of `flowshift-verbindung-bricht-mit-vorschau-ab`
+  (`0.7.9-dev.1`, below; now in main, this branch builds on it):
+  - Cause: `on_profile_activated` sent the manifest on every switch, inline
+    on the switch path, and the receiver asked for every missing item in one
+    `clipboard_request_items`; the sender streamed them all (1 MiB chunks)
+    on the link that carries the input, and every reconnect asked again.
+  - Receiver: `_on_manifest_locked` puts the missing items (hash diff as
+    before) into `ClipboardManager._sync[identity]`; `sync_pump` /
+    `_sync_step` (thread `clipboard-history-sync`, 0.5 s, plus right after a
+    `clipboard_transfer_complete`/`_error`) asks for portions of
+    `SYNC_PORTION_ITEMS` 4 / `SYNC_PORTION_BYTES` 2 MiB, one portion at a
+    time, nothing while `busy_fn()` says `control`, `controlled` or `preview`
+    (tray `_clip_sync_busy`); the no-answer budget (30 s + 30 s per MiB) does
+    not count while paused. Failure (error, no answer, request not sent) ->
+    `_sync_attempts` 5 s, 10 s, given up after `SYNC_MAX_ATTEMPTS` 3 (again
+    after 30 min); kept across reconnects. Disconnect drops the backlog.
+    File items come as stream_v2: `register_stream_v2_session` marks the
+    outstanding item `seen_v2`; when its incoming stage is gone or ended the
+    item is settled at once (cancelled: dropped, failed: an attempt).
+  - Sender: `auto_sync` requests go to `_sync_send_queue` (own
+    `TransferQueue`, one worker), duplicates of an item already on it are
+    ignored, `_sync_lane_wait` holds such an item between chunks while busy;
+    pastes and manual requests keep `_transfer_queue`. Legacy chunks are
+    `clipboard_protocol.link_chunk_size` (256 KiB, receivers accept 64 KiB up
+    to `safe_chunk_size`), so input waits behind at most ~350 KB.
+  - tray: `_clip_sync_on_activate` sends the manifest in a thread (both
+    activation paths); `/api/status` `clipboard_history_sync` (enabled,
+    running, pending_items/bytes, paused, peers{}). Log per link
+    `clipboard history sync with <id>: on|off, history N item(s) B bytes,
+    pending M item(s) B bytes`; per manifest `missing=N (B bytes)
+    history_sync=on|off`; pause / goes on / gave up / done lines.
+  - WebGUI Settings > Clipboard: "Share clipboard while connected"
+    (`enabled`) and "Sync clipboard history on connect" (`sync_on_activate`,
+    now also honoured by the receiver), line `historySyncText` with what is
+    pending and why it waits. vitest cases added, not run here (no toolchain).
+  - Tests: new `test_clipboard_history_sync.py` (portions only of the
+    missing, pause while busy, setting off, back-off and attempt limit with a
+    fixed clock, no-answer budget paused, sender lane: paste served while a
+    history item waits, artificially slow LinkWriter line 1 MB/s: every input
+    written in < 0.9 s while 6 x 400 KB history items go over it; with the
+    old chunk size its frame check fails). `test_clipboard_semantics`
+    adjusted on purpose: `_queue_send_item(..., background=True)` for
+    `auto_sync`, and a second manifest in the same run does not ask for an
+    item already asked for (after a restart it does). Full Python run here:
+    all green except the two known Linux-only cases
+    (`test_clipboard_object_store_v2`, `test_clipboard_streaming_v2`).
+    No new file for the installer/packaging (only a test), no new setting key.
+- Previous: `0.7.9-dev.1`, task
   `flowshift-verbindung-bricht-mit-vorschau-ab` (Viktor 29.11., log of
   BOOK-Viktor `0.7.8-dev.5`):
   - Cause of the breaks under preview load, confirmed in code: input,
@@ -325,6 +490,14 @@
     window, `ImageGrab` and `OpenInputDesktop` run only on Windows: manual
     `MANUAL_TEST_CHECKLIST.md` "Remote preview with picture" (LAN and
     WireGuard).
+  - Live check after rollout: the autopilot `smoke: unit-tests` only takes
+    `tests/<file>.py` (run as `python3 tests/<file>.py` from the repo root),
+    so `smoke: unit-tests src/python/test_preview_stream.py` was always
+    "Ziel ungueltig". New root folder `tests/` with starters that load the
+    real modules from `src/python/` by path (no copies):
+    `tests/test_preview_stream.py` (transfer) and
+    `tests/test_preview_stream_live.py` (capture, transfer, window, tray,
+    WebGUI API). Add a starter there for any future live check of a module.
 - Before: `0.7.6-dev.1` (`v0.7.5` is tagged, so main goes on
   towards `v0.7.6`; raised with `python3 scripts/bump_dev_version.py`). Task
   `flowshift-stream-und-peer-diagnose` (Viktor 27.11. 11:36, log of BOOK-Viktor
@@ -2126,6 +2299,12 @@ release-workflow commands (CI runs CPython 3.14.6 / Node.js 24.18.1):
 - Stable publication: ready as one step (`scripts/publish_github_release.py`);
   waiting for Viktor's decision whether and when to publish, and whether a
   "pre-release" channel (GitHub prereleases) is wanted; see `TODO_CURRENT.md`.
+- Edge handover (`0.7.9-dev.4`): live check with two PCs open
+  (`MANUAL_TEST_CHECKLIST.md` "Test 9"). Known limits: a controlled PC
+  never chains a switch to a third PC over an edge (hotkey instead); a
+  person at the controlled PC is recognised only through the always-on
+  mouse hook (if it failed to install, the edge brings the controller home);
+  precision-touchpad scroll/gestures may not reach the hook.
 - Remote screen preview: all four stages exist since `0.7.7-dev.1`. Known
   limits: one controlling PC per target at a time (`preview_busy`); JPEG per
   picture (no video codec), so a constantly changing full screen needs several

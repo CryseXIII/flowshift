@@ -67,8 +67,11 @@ frames (4 MiB payload bound per frame, see the clipboard section below).
     "requires_evdev": false,
     "clipboard_stream_v2": true,
     "remote_preview": false,
-    "remote_preview_stream": false
-  }
+    "remote_preview_stream": false,
+    "edge_home": true,
+    "input_extra_buttons": true
+  },
+  "display_edges": { "north": "98194f67" }
 }
 ```
 
@@ -94,6 +97,14 @@ Fields:
   Pillow); a peer with `remote_preview` but without it is older and cannot.
 - `screen`: carries **both** `x/y` (canonical) and `left/top` (kept for the
   existing mouse-scaling code) plus `width/height`.
+- `edge_home` (since `0.7.9-dev.4`): the peer understands `edge_home` (see
+  "Edge handover" below). `input_extra_buttons`: it injects side buttons
+  (`button` 3/4) and `hwheel`; a source sends them only to such a peer and
+  swallows them otherwise (no "Back" on the controlling PC).
+- `display_edges` (since `0.7.9-dev.4`): `{edge: device_id}` of the sender's
+  Display Layout (only peers with a known device ID). It is repeated as
+  `{"type": "layout_info", "edges": {...}}` on every open link when the
+  layout changes. Absent (older peer): no arrangement check.
 
 **Backward compatibility:** old peers send a minimal `hello` (just
 `device_id`/`display_name`/`os`/`screen`). `platform_capabilities.parse_hello`
@@ -125,9 +136,10 @@ A `ping` client connects, sends `ping` (same v1 shape as `hello`), receives
 |-------------|-------------------------------------|--------------------------------------|
 | `mousemove` | `dx`, `dy`, `mode:"relative"`       | relative hardware delta (default)    |
 | `mousemove` | `x`, `y`, `source_screen`, `mode:"absolute"` | absolute src-screen position (GUI synthetic only) |
-| `mousedown` | `button` (0=L,1=R,2=M)             | button pressed                       |
+| `mousedown` | `button` (0=L,1=R,2=M,3=X1,4=X2)   | button pressed (3/4 only to `input_extra_buttons` peers) |
 | `mouseup`   | `button`                            | button released                      |
 | `wheel`     | `delta` (±120 per notch)           | vertical wheel                       |
+| `hwheel`    | `delta`                             | horizontal wheel / touchpad sideways scroll (`input_extra_buttons` peers) |
 | `key`       | `code` (Windows VK)                | key down                             |
 | `key_up`    | `code`                             | key up                               |
 
@@ -190,6 +202,19 @@ sends synthetic `key_up` / `mouseup` for anything still held. The target tracks
 what it injected and releases it if the peer vanishes. So no key/button stays
 stuck. This includes modifiers (Shift/Ctrl/Alt/Win), so a held modifier is never
 left down on the target after Return-to-local or a disconnect.
+
+#### Which hook events are forwarded (`0.7.9-dev.4`)
+`edge_handover.hook_origin` decides per hook event: only FlowShift's own
+injection (`dwExtraInfo` = `0x46535348`) and mouse messages Windows promotes
+from a touch screen or pen (`0xFF5157xx`) stay local. Events with the injected
+flag from any other program (a key remapper, a touchpad driver helper) are the
+user's input and are forwarded like physical ones. Before, every event with an
+injected flag stayed local, and the keyboard check used the mouse bit values
+(Ctrl and touchpad input did not arrive, Viktor 30.11.). Deactivation logs
+`forwarding deactivated (<reason>); hook input while forwarding: key:physical=..,
+mousemove:injected=..` so a log shows what the hooks saw. When the forwarding
+hooks start, the modifier state is read from the keyboard again (a Ctrl+Alt
+left over from the last switch turned digits into hotkeys).
 
 #### Extended-key injection (Shift+Arrow selection)
 Navigation keys — arrows, Home/End, Insert/Delete, PageUp/PageDown, right
@@ -274,7 +299,10 @@ Messages:
 - `edge_enter` source -> target, sent after the edge trigger and after the peer
   connection is ready.
 - `edge_enter_ack` target -> source, sent after the target cursor is positioned
-  and the session is accepted.
+  and the session is accepted. Since `0.7.9-dev.3` it carries `entry_point`
+  `[x, y]` (where the pointer was put) and `target_screen` (the target's
+  virtual screen); the source sums its sent moves from there
+  (`runtime_model.MoveTally`). Older sources ignore both.
 - `edge_enter_reject` target -> source, sent for invalid/busy/cursor errors
   (`error`: `invalid_target`, `invalid_edge`, `busy`, `set_cursor_failed`,
   `update_maintenance`). The source keeps the last one in `GET /api/status`
@@ -284,7 +312,79 @@ Messages:
   the WebGUI Event Log page with a plain-words sentence (see "Event Log"
   below).
 - `edge_return` target -> source, sent when the cursor crosses the return edge.
+  The target decides this with its real pointer (`GetCursorPos`), never with
+  an estimate. Since `0.7.9-dev.3` it carries `pointer` `[x, y]` (that real
+  position) and `target_screen`. Both PCs log the comparison (Viktor 30.11.):
+  the target `edge return <edge> at the real pointer: reported x,y, estimated
+  x,y, from N move(s) sum dx=.. dy=.., difference dx,dy px` (sum of the moves
+  it injected), the source `edge return from <PC>: ...` with the sum of the
+  moves it sent.
+
+Mouse moves (`input` `mousemove` `mode: relative`, `dx`/`dy` from the source's
+low-level hook, so after the source's own pointer speed and acceleration):
+since `0.7.9-dev.3` the target injects every relative move as an absolute
+position, its real pointer plus `dx`/`dy`, kept on the nearest monitor
+(`runtime_model.AbsoluteMoveTracker`, `absolute_from_pixel`). Before, it
+injected `MOUSEEVENTF_MOVE`, which Windows runs through the target's pointer
+speed and "Enhance pointer precision" a second time: fast moves went further
+than the hand did (Viktor 30.11.: the switch back came before the preview
+showed the pointer at the edge). The move now feels 1:1 like on the source.
+Within 0.1 s of its last move the tracker starts from the point it injected
+(Windows may not have moved the pointer there yet); after a pause, a
+`SetCursorPos` or without such a point from `GetCursorPos`. Without a known
+position the move stays relative. Programs that read raw relative mouse
+input (some games) see absolute moves on the target since then.
 - `edge_cancel` either direction, sent on disconnect/shutdown/manual cleanup.
+  A cancel for a session this PC does not (yet) know is remembered: a switch
+  of this PC still waiting for its `edge_enter_ack` with that ID does not start.
+- `edge_home` controlled -> controlling PC (`0.7.9-dev.4`, peers with the
+  `edge_home` capability): `{"type": "edge_home", "exit_edge": "east",
+  "orthogonal_position": 0.5, "session_id": "", "source_identity": "..."}`,
+  see "Edge handover".
+- `edge_enter_reject` with `error: "controlled_by_you"`: the sender is driven
+  by this PC right now; its mouse went home instead (after `fwd_state
+  active=false`, so the sender holds its edge first).
+
+#### Edge handover (`0.7.9-dev.4`, `edge_handover.py`, Viktor 30.11.)
+
+A PC that is being controlled (a link reports `fwd_state active=true`, or an
+edge session as target) never starts its own switch from a pointer the other
+PC drives:
+
+- the entry edge of the session returns as before (`edge_return`);
+- an edge that leads to the controlling PC by this PC's own layout sends
+  `edge_home`; the controlling PC ends forwarding (`fwd_state active=false`,
+  keys released, preview stopped), puts its own pointer at the opposite edge
+  of the one the pointer left by (out east there, in west here), at the same
+  height, holds that edge and works locally at once. A controlling PC older
+  than `0.7.9-dev.4` gets `fwd_control request_deactivate` instead;
+- an edge to a third PC or to nothing does nothing;
+- a person at the controlled PC (its own mouse moved within 0.5 s, seen by the
+  always-on mouse hook) switches as usual, but `fwd_control
+  request_deactivate` goes first and `edge_enter` only after `ok`.
+
+The controlling PC answers an `edge_enter` from the PC it drives with
+`controlled_by_you` and comes home when it forwarded movement within 0.5 s
+(older FlowShift there); otherwise someone sits there: it stops forwarding
+first, then accepts. `deactivate_forward` ends only an own source session; a
+session as target is left alone (cancelling it caused the dead state of
+30.11.).
+
+Control watchdog (`edge_handover.ControlWatchdog`, every 40 ms): forwarding
+while the peer says it forwards to this PC (1.5 s), forwarding without a
+usable link (2 s), hooks left running (1.5 s): back to local; an edge session
+as target without control from there (4 s): cleared; `edge_home` without
+`fwd_state active=false` (1.5 s): `fwd_control request_deactivate`. Each
+logs one WARN line `control watchdog: ...` (Event Log).
+
+Arrangement check: from `display_edges`/`layout_info` both PCs compare the
+pair (`edge_handover.arrangement_mismatch`). `GET /api/status` gives
+`peers[].arrangement` and `edge_switching.arrangement_mismatches` (`kind`
+`different`/`missing_here`/`missing_there`, `own_edges`, `remote_edges`,
+`mirror_edges`, `can_mirror`, `message`). `POST /api/display/mirror
+{"peer_identity": "..."}` puts the peer at the edges that mirror its own
+arrangement (it leaves its other edges; an edge it takes from another peer is
+returned in `replaced`).
 
 Behaviour:
 
@@ -370,7 +470,8 @@ secured pairing.
 
 Modules: `remote_preview` (settings, control messages, session lifecycle),
 `preview_capture` (stage 2: capture of the monitor with the mouse or the area
-around it, scaled to `max_width`, mouse arrow drawn in, JPEG quality 70, only
+around it, scaled to `max_width`, mouse arrow drawn in only for sources
+before `0.7.9-dev.3` (newer ones get `preview_cursor`), JPEG quality 70, only
 when the pixels changed), `preview_stream` (stage 3: parts, flow control,
 reassembly), `preview_window` (stage 4: the window). Runtime dependencies:
 Pillow (already in `requirements.txt`, installer and USB package) and the
@@ -378,7 +479,8 @@ Windows API through `ctypes`.
 
 ```json
 { "type": "preview_request", "session_id": "3f2a...", "fps": 15,
-  "max_width": 960, "monitor": "cursor", "cursor_crop": false }
+  "max_width": 960, "monitor": "cursor", "cursor_crop": false, "cursor_overlay": true }
+{ "type": "preview_cursor", "session_id": "3f2a...", "x": 960, "y": 1079 }
 { "type": "preview_accept", "session_id": "3f2a...", "fps": 15, "max_width": 960 }
 { "type": "preview_frame", "session_id": "3f2a...", "seq": 1, "part": 0, "parts": 2,
   "size": 61234, "crc": 3735928559, "width": 960, "height": 540, "data": "<base64>" }
@@ -410,6 +512,19 @@ Messages:
   (`CHUNK_BYTES`), so older versions take the new parts. `seq` counts
   pictures from 1, `crc` is CRC-32 of the whole JPEG. Each part is its own
   frame, so other messages go between the parts (sending order below).
+  Since `0.7.9-dev.3` every part carries `rect` `[left, top, width, height]`,
+  the captured area in the target's screen pixels (older receivers ignore it).
+- `preview_cursor` target -> source, since `0.7.9-dev.3`, only when the
+  request has `cursor_overlay: true` (sources since then always set it):
+  `{"x", "y"}`, the target's real mouse in screen pixels, sent apart from the
+  pictures on every move (up to 60 times a second, unchanged again after 1 s,
+  `preview_stream.CursorFeed`), ahead of picture parts on the link. The
+  pictures then leave the arrow out; the source lays a large white arrow over
+  the last picture at once, placed by its `rect` (`preview_window.cursor_point`),
+  and shows none while the mouse is outside that area. Before, the arrow was
+  only drawn into the picture and came with the next picture (Viktor 30.11.:
+  the preview showed the mouse in the middle while it was at the edge). An
+  older target ignores `cursor_overlay` and draws the arrow in as before.
 - `preview_ack` source -> target once a picture is complete and checked.
 - `preview_status` target -> source: `screen_locked` (sign-in or lock screen,
   Windows allows no picture), `capture_failed`, or `""` when pictures come
@@ -441,8 +556,8 @@ self-test names the way (`GDI, only this area` / `Pillow, all screens`).
 Sending order on a link (`link_sender.LinkWriter`, since `0.7.9-dev.1`,
 Viktor 29.11.): every link socket has one writer thread that writes whole
 frames only; the callers wait for their frame as before. Order: `input`,
-`fwd_*`, `edge_*` first, then protocol and answers (`preview_ack`, hello,
-update), then `clipboard_*`, then `preview_frame`. A picture part waiting
+`fwd_*`, `edge_*` first, then protocol and answers (`preview_ack`,
+`preview_cursor`, hello, update), then `clipboard_*`, then `preview_frame`. A picture part waiting
 longer than 0.5 s is dropped instead of queueing. The link socket's timeout
 (15 s) limits one frame; the read loop waits with `select` and no longer sets
 the socket timeout (before, its 1 s poll also limited `sendall` and cut large
@@ -533,14 +648,22 @@ Message shapes:
   total_file_size, available).
 - `clipboard_request_items` — `profile_id`, `item_ids[]`, `include_data`,
   `reason` (auto_sync|manual_retry|paste_request), `final_ack` (bool; `true`
-  asks the sender to wait for `clipboard_transfer_ack`).
+  asks the sender to wait for `clipboard_transfer_ack`). Since `0.7.9-dev.2`
+  the history sync sends `auto_sync` requests of at most 4 items / 2 MiB, the
+  next only after the previous portion arrived or failed, and none while a PC
+  is controlled or a preview runs; the sender serves `auto_sync` items on a
+  lane of their own (one at a time, a duplicate request for an item already
+  on it is ignored) and holds them between chunks while busy. No new message
+  type or field: older peers keep working.
 - `clipboard_sync_result` — `received`, `skipped_existing`, `manual_required`,
   `failed`.
 - `clipboard_transfer_start` — `transfer_id`, `item_id`, `sha256`, `total_size`,
   `chunk_size`, `chunk_count`, `kind`, `mime`, `file_count`, `display_name`.
 - `clipboard_transfer_chunk` — `transfer_id`, `item_id`, `chunk_index`, `offset`,
   `size`, `sha256` (optional per-chunk), `data` (base64). Chunk size stays under
-  `MAX_FRAME_SIZE` after base64 + envelope.
+  `MAX_FRAME_SIZE` after base64 + envelope; senders use 256 KiB
+  (`clipboard_protocol.link_chunk_size`) so input waits behind at most one
+  such frame, receivers accept 64 KiB up to that limit.
 - `clipboard_transfer_complete` — `transfer_id`, `item_id`, `sha256`, `status`.
 - `clipboard_transfer_ack` — `transfer_id`, `item_id`, `status: "final_complete"`.
   Sent by the receiver after it has committed `clipboard_transfer_complete`;
