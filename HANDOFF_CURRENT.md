@@ -65,6 +65,13 @@
     kept a reference to `istate.config` that `_learn_peer_device` replaces
     with an updated copy; it now reads the current config (test only, the
     copy-on-write in the app is right).
+  - Smoke red in round 2 after merging main: `test_tray_remote_preview`
+    `test_edge_switch_then_return_ends_in_idle` (reproduced here every run).
+    `_handle_edge_return` called `deactivate_forward("edge-return")` before
+    `_clear_edge_session()`; `deactivate_forward` publishes the status, so the
+    WebGUI got idle preview next to a still active edge session. The session
+    is now cleared first (`deactivate_forward` does not read it for
+    `edge-return`). Both round-1 reds pass on the merged main.
 - Previous: `0.7.9-dev.4` (`v0.7.8` is published, LAPTOP-K85O4NIN
   runs it since 29.11. 11:55; main goes on towards `v0.7.9`, raised with
   `scripts/bump_dev_version.py`). Task

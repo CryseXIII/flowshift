@@ -2568,10 +2568,14 @@ def _handle_edge_return(msg):
     moves = _sent_moves.snapshot()
     log("INFO", f"edge return from {session.get('target_display_name') or session.get('target_identity')}: "
                 + rm.edge_return_diagnosis(rm.point_or_none(msg.get("pointer")), moves["estimate"], moves))
+    # End the session before forwarding: deactivate_forward publishes the
+    # status, and that snapshot must not still show the finished session
+    # (idle preview next to an active edge session). For "edge-return" it
+    # does not read the session.
+    _clear_edge_session()
     deactivate_forward("edge-return")   # also ends the remote preview (_preview_stop)
     x, y = edge_position_to_point(edge, orth, source_screen, inset)
     _set_cursor_pos(x, y)
-    _clear_edge_session()
     _hold_edges_after_return([edge], "edge-return",
                              session.get("target_display_name") or session.get("target_identity"))
     _set_edge_session_cooldown("source", int(istate.config.get("display_layout", {}).get("return_cooldown_ms", 400)))
