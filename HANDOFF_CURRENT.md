@@ -2,7 +2,59 @@
 
 ## Release state
 
-- Current version: `0.7.9-dev.1` (`v0.7.8` is published, LAPTOP-K85O4NIN
+- Current version: `0.7.9-dev.2`. Task
+  `flowshift-clipboard-abgleich-bremst-steuerung` (Viktor 30.11., log of
+  BOOK-Viktor 29.11. 12:14: dozens of `clipboard transfer sent` right after
+  the switch, then `clipboard send failed: timed out`, the same transfers
+  again and again, `forwarding deactivated (fail-safe)`). Built on the
+  working tree of `flowshift-verbindung-bricht-mit-vorschau-ab`
+  (`0.7.9-dev.1`, below; now in main, this branch builds on it):
+  - Cause: `on_profile_activated` sent the manifest on every switch, inline
+    on the switch path, and the receiver asked for every missing item in one
+    `clipboard_request_items`; the sender streamed them all (1 MiB chunks)
+    on the link that carries the input, and every reconnect asked again.
+  - Receiver: `_on_manifest_locked` puts the missing items (hash diff as
+    before) into `ClipboardManager._sync[identity]`; `sync_pump` /
+    `_sync_step` (thread `clipboard-history-sync`, 0.5 s, plus right after a
+    `clipboard_transfer_complete`/`_error`) asks for portions of
+    `SYNC_PORTION_ITEMS` 4 / `SYNC_PORTION_BYTES` 2 MiB, one portion at a
+    time, nothing while `busy_fn()` says `control`, `controlled` or `preview`
+    (tray `_clip_sync_busy`); the no-answer budget (30 s + 30 s per MiB) does
+    not count while paused. Failure (error, no answer, request not sent) ->
+    `_sync_attempts` 5 s, 10 s, given up after `SYNC_MAX_ATTEMPTS` 3 (again
+    after 30 min); kept across reconnects. Disconnect drops the backlog.
+    File items come as stream_v2: `register_stream_v2_session` marks the
+    outstanding item `seen_v2`; when its incoming stage is gone or ended the
+    item is settled at once (cancelled: dropped, failed: an attempt).
+  - Sender: `auto_sync` requests go to `_sync_send_queue` (own
+    `TransferQueue`, one worker), duplicates of an item already on it are
+    ignored, `_sync_lane_wait` holds such an item between chunks while busy;
+    pastes and manual requests keep `_transfer_queue`. Legacy chunks are
+    `clipboard_protocol.link_chunk_size` (256 KiB, receivers accept 64 KiB up
+    to `safe_chunk_size`), so input waits behind at most ~350 KB.
+  - tray: `_clip_sync_on_activate` sends the manifest in a thread (both
+    activation paths); `/api/status` `clipboard_history_sync` (enabled,
+    running, pending_items/bytes, paused, peers{}). Log per link
+    `clipboard history sync with <id>: on|off, history N item(s) B bytes,
+    pending M item(s) B bytes`; per manifest `missing=N (B bytes)
+    history_sync=on|off`; pause / goes on / gave up / done lines.
+  - WebGUI Settings > Clipboard: "Share clipboard while connected"
+    (`enabled`) and "Sync clipboard history on connect" (`sync_on_activate`,
+    now also honoured by the receiver), line `historySyncText` with what is
+    pending and why it waits. vitest cases added, not run here (no toolchain).
+  - Tests: new `test_clipboard_history_sync.py` (portions only of the
+    missing, pause while busy, setting off, back-off and attempt limit with a
+    fixed clock, no-answer budget paused, sender lane: paste served while a
+    history item waits, artificially slow LinkWriter line 1 MB/s: every input
+    written in < 0.9 s while 6 x 400 KB history items go over it; with the
+    old chunk size its frame check fails). `test_clipboard_semantics`
+    adjusted on purpose: `_queue_send_item(..., background=True)` for
+    `auto_sync`, and a second manifest in the same run does not ask for an
+    item already asked for (after a restart it does). Full Python run here:
+    all green except the two known Linux-only cases
+    (`test_clipboard_object_store_v2`, `test_clipboard_streaming_v2`).
+    No new file for the installer/packaging (only a test), no new setting key.
+- Previous: `0.7.9-dev.1` (`v0.7.8` is published, LAPTOP-K85O4NIN
   runs it since 29.11. 11:55; main goes on towards `v0.7.9`, raised with
   `scripts/bump_dev_version.py`). Task
   `flowshift-verbindung-bricht-mit-vorschau-ab` (Viktor 29.11., log of
