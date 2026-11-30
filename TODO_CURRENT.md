@@ -10,7 +10,24 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- Branch is `0.7.9-dev.5` (task `flowshift-installieren-und-update-zweiter-pc`:
+- `0.7.9-dev.6` (task `flowshift-update-seite-eine-uebersicht`, Viktor
+  30.11.): Software Update starts with one overview (installed version in
+  plain words, GitHub, Forgejo and connected PCs side by side with offer,
+  newer-or-not and why, last check, last error, setting at the source) and
+  one Check/Download/Install flow for every source (best offer chosen);
+  backport PR of a publication raises `VERSION` to `X.Y.(Z+1)-dev.1`
+  (`publish_github_release.py ruecktrag`, AGENTS.md 7 and 13). Open: WebGUI
+  tests `SoftwareUpdateSection.test.jsx`, `PeerUpdatePanel.test.jsx` and
+  `vite build` (not run here); `MANUAL_TEST_CHECKLIST.md` "Software Update
+  overview" on both PCs. Overlap with `flowshift-installieren-und-update-zweiter-pc`
+  (main `0.7.9-dev.5`, merged in): its `update_history.py` feeds
+  "Last installed" and "Update history" of the overview (fields
+  `last_installed`, `history`); its extra "Last installed" cell and own
+  history `<details>` in `SoftwareUpdateSection.jsx` were dropped in the
+  merge. Still open: record every check (event for each GitHub/Forgejo
+  check with its result) in `update_history.py`, so the history lists
+  checks too.
+- Main has `0.7.9-dev.5` (task `flowshift-installieren-und-update-zweiter-pc`:
   installer stops a running FlowShift in one run, GitHub check names the kind
   of failure and the host and re-checks by itself, update history with
   "Last installed" on both PCs). Open, only on Windows: one run of

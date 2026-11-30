@@ -24,7 +24,7 @@ STATUS_KEYS = {
     "release_url", "downloaded_asset", "progress", "can_install", "blocked_reason",
     "operation_active", "development_mode", "last_error", "last_update_result",
     "recovery_notices", "source", "checked_channel", "development_access",
-    "automatic_install_held", "last_install",
+    "automatic_install_held", "last_install", "overview",
     # Update history (Viktor 30.11.) and the re-check after a network failure.
     "last_installed", "history", "network_retry_seconds",
 }
@@ -457,6 +457,19 @@ class PeerUpdateApiTests(UpdateApiTests):
         status, body = self.request("POST", "/api/update/peer/download", {"force": True})
         self.assertEqual(status, 400)
         self.assertEqual(self.peer.calls, ["download", "install", "cancel"])
+
+    def test_status_overview_lists_the_offer_of_the_connected_pc(self):
+        """Software Update overview (Viktor 30.11.): one list of sources."""
+        status, body = self.request("GET", "/api/update/status")
+        self.assertEqual(status, 200)
+        overview = body["update"]["overview"]
+        self.assertEqual([entry["id"] for entry in overview["sources"]], ["github", "forgejo", "peer"])
+        connected = overview["sources"][2]
+        self.assertEqual(connected["label"], "Viktor-PC (connected PC)")
+        self.assertEqual(connected["offered_version"], "0.7.0-dev.90")
+        self.assertEqual(connected["comparison"]["result"], "newer")
+        self.assertEqual(overview["best"], "peer")
+        self.assertEqual(overview["installed"]["text"], "Release 0.4.0")
 
     def test_settings_are_saved_strictly_and_keep_other_update_keys(self):
         status, body = self.request("POST", "/api/update/peer/settings",

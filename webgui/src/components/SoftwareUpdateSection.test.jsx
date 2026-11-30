@@ -149,7 +149,7 @@ describe('SoftwareUpdateSection', () => {
     expect(last).toHaveTextContent('0.4.0')
     expect(last).toHaveTextContent('the other PC BOOK-Viktor')
     const history = screen.getByTestId('update-history')
-    expect(history).toHaveTextContent('Update history (2)')
+    expect(history).toHaveTextContent('Update history')
     expect(history.querySelectorAll('li')).toHaveLength(2)
     expect(history.querySelector('li[data-event="offer_received"]')).toHaveTextContent('BOOK-Viktor offered FlowShift 0.4.0.')
     expect(await screen.findByTestId('peer-update-last-installed')).toHaveTextContent('from an installation by hand')
@@ -171,7 +171,7 @@ describe('SoftwareUpdateSection', () => {
     expect(box).toHaveTextContent('Pi-hole')
     expect(box).toHaveTextContent('Details: DNS: the DNS server did not answer for api.github.com')
     expect(screen.getByTestId('update-network-retry')).toHaveTextContent('checks again by itself in about 5 minutes')
-    expect(screen.getByTestId('update-last-installed')).toHaveTextContent('Not recorded yet')
+    expect(screen.getByTestId('update-last-installed')).toHaveTextContent('not recorded yet')
   })
 
   it('renders installed/latest status, controls, and plaintext release notes', async () => {
@@ -180,7 +180,7 @@ describe('SoftwareUpdateSection', () => {
     expect(await screen.findByText('0.4.0')).toBeVisible()
     expect(screen.getByText('0.5.0')).toBeVisible()
     expect(screen.getByText('Update available')).toBeVisible()
-    expect(screen.getByLabelText('Channel')).toHaveValue('stable')
+    expect(screen.getByTestId('update-channel')).toHaveTextContent('Stable')
     expect(screen.getByLabelText('Policy')).toHaveValue('notify')
     expect(screen.getByText('<b>Security fixes</b>', { exact: false })).toBeVisible()
     expect(document.querySelector('.update-release-notes b')).toBeNull()
@@ -516,6 +516,114 @@ describe('SoftwareUpdateSection', () => {
     const done = await screen.findByTestId('usb-package-done', {}, { timeout: 4000 })
     expect(done).toHaveTextContent('FlowShift-0.7.0-dev.53-usb.zip')
     expect(done).toHaveTextContent('70 MB')
+  })
+
+  // Viktor 30.11.: BOOK-Viktor runs 0.7.8-dev.5 on Development, the laptop
+  // (Stable, 0.7.8) offers 0.7.8. One list of sources, one flow.
+  const OVERVIEW = {
+    installed: {
+      version: '0.7.8-dev.5', kind: 'development', target: '0.7.8',
+      text: 'Development state 5 on the way to 0.7.8', channel: 'development',
+      follows_text: 'This PC follows Development (Forgejo): every merged version, own network or VPN only.',
+    },
+    last_installed: null,
+    best: 'peer',
+    rule_text: 'Versions count up like this: 0.7.8-dev.1, 0.7.8-dev.2 ... are development states on the way to 0.7.8.',
+    sources: [
+      {
+        id: 'forgejo', label: 'Forgejo', channel: 'development', channel_label: 'Development', followed: true,
+        takes_development: true, offered_version: '0.7.8-dev.5', offered: { text: 'Development state 5 on the way to 0.7.8' },
+        comparison: { result: 'same', text: '0.7.8-dev.5 is the installed version.' },
+        status: 'up_to_date', status_text: 'Nothing newer: the installed version is the newest here.',
+        last_check_at: '2026-11-30T05:40:00Z', last_successful_check_at: '2026-11-30T05:40:00Z',
+        last_error: null, selectable: false, channel_after: null, policy: 'install', best: false,
+      },
+      {
+        id: 'github', label: 'GitHub', channel: 'stable', channel_label: 'Stable', followed: false,
+        takes_development: false, offered_version: null, offered: null, comparison: null,
+        status: 'not_followed', status_text: 'Not checked: this PC follows Development (Forgejo). Click Follow to check this source instead (FlowShift then checks it right away).',
+        last_check_at: null, last_error: null, selectable: false, channel_after: null, policy: null, best: false,
+      },
+      {
+        id: 'peer', label: 'LAPTOP-K85O4NIN (connected PC)', channel: null, channel_label: null, followed: true,
+        takes_development: true, offered_version: '0.7.8', offered: { text: 'Release 0.7.8' },
+        comparison: { result: 'newer', text: 'Newer: 0.7.8 is the finished release; 0.7.8-dev.5 is a development state on the way to it (development states come before their release).' },
+        status: 'offers_newer', status_text: 'LAPTOP-K85O4NIN offers 0.7.8, newer than the installed version.',
+        last_check_at: '2026-11-30T05:45:00Z', last_error: null, selectable: true,
+        channel_after: 'This PC stays on Development after the install: it then takes the next Forgejo version newer than 0.7.8 (for example 0.7.9-dev.1 and up).',
+        policy: 'notify', allow_development: false, peer_name: 'LAPTOP-K85O4NIN', peer_state: 'available', best: true,
+      },
+    ],
+  }
+
+  function bookViktor(overrides = {}) {
+    return response({
+      channel: 'development', checked_channel: 'development', state: 'up_to_date',
+      current_version: '0.7.8-dev.5', latest_version: '0.7.8-dev.5', policy: 'install',
+      source: { source: 'forgejo', label: 'Forgejo private-platform/flowshift (main)', url: 'http://forgejo.thegoodhunter.vps/private-platform/flowshift/src/branch/main' },
+      development_access: { configured: true, secure_store: true, error: null },
+      overview: OVERVIEW,
+      history: [
+        { at: '2026-11-30T05:45:00Z', event: 'offer_received', version: '0.7.8', text: 'LAPTOP-K85O4NIN offered FlowShift 0.7.8.' },
+      ],
+      ...overrides,
+    })
+  }
+
+  it('explains the installed version and lists every source side by side (Viktor 30.11.)', async () => {
+    api.getUpdateStatus.mockResolvedValue(bookViktor())
+    render(<SoftwareUpdateSection />)
+
+    expect(await screen.findByTestId('update-installed-text')).toHaveTextContent('Development state 5 on the way to 0.7.8')
+    const rows = screen.getAllByTestId('update-source-row')
+    expect(rows.map((row) => row.dataset.source)).toEqual(['forgejo', 'github', 'peer'])
+    expect(rows[0]).toHaveTextContent('Followed by this PC')
+    expect(rows[1]).toHaveTextContent('Not checked: this PC follows Development')
+    expect(rows[2]).toHaveTextContent('0.7.8 is the finished release; 0.7.8-dev.5 is a development state on the way to it')
+    expect(rows[2]).toHaveTextContent('stays on Development')
+    expect(rows[2]).toHaveTextContent('Best offer')
+    expect(screen.getByLabelText('Use LAPTOP-K85O4NIN (connected PC) for Download and Install')).toBeChecked()
+    expect(screen.getByTestId('update-selected-source')).toHaveTextContent('take 0.7.8 from LAPTOP-K85O4NIN (connected PC)')
+    // Setting at its source: policy of the followed channel, own setting of the connected PCs.
+    expect(screen.getByLabelText('Policy')).toHaveValue('install')
+    expect(screen.getByTestId('peer-update-policy')).toHaveValue('notify')
+    expect(screen.getByTestId('update-history')).toHaveTextContent('LAPTOP-K85O4NIN offered FlowShift 0.7.8.')
+    expect(screen.getByTestId('update-version-rule')).toHaveTextContent('development states on the way to 0.7.8')
+  })
+
+  it('installs the offer of the connected PC with the same Install button', async () => {
+    api.getUpdateStatus.mockResolvedValue(bookViktor())
+    api.peerUpdateAction.mockResolvedValue({ ok: true, status: 'started' })
+    render(<SoftwareUpdateSection />)
+
+    const install = await screen.findByRole('button', { name: 'Install' })
+    await waitFor(() => expect(install).toBeEnabled())
+    expect(install.querySelector('svg.button-icon[data-icon="install"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Download' })).toBeEnabled()
+    fireEvent.click(install)
+    await waitFor(() => expect(api.peerUpdateAction).toHaveBeenCalledWith('install'))
+    expect(api.installUpdate).not.toHaveBeenCalled()
+  })
+
+  it('follows the other channel from its row and checks it at once', async () => {
+    api.getUpdateStatus.mockResolvedValue(bookViktor())
+    render(<SoftwareUpdateSection />)
+
+    const follow = await screen.findByRole('button', { name: 'Follow GitHub (Stable)' })
+    expect(follow).toHaveTextContent('Follow GitHub')
+    fireEvent.click(follow)
+    await waitFor(() => expect(api.saveUpdateSettings).toHaveBeenCalledWith({
+      enabled: true, check_on_start: true, channel: 'stable', policy: 'install',
+    }))
+    await waitFor(() => expect(api.checkForUpdates).toHaveBeenCalledTimes(1))
+  })
+
+  it('saves the setting of the connected PCs at their row', async () => {
+    api.getUpdateStatus.mockResolvedValue(bookViktor())
+    render(<SoftwareUpdateSection />)
+
+    fireEvent.click(await screen.findByTestId('peer-update-development'))
+    await waitFor(() => expect(api.savePeerUpdateSettings).toHaveBeenCalledWith({ policy: 'notify', allow_development: true }))
   })
 
   it('offers the browser-saved Python installer after a failed python.org download', async () => {

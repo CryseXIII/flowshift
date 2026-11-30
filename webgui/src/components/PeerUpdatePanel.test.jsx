@@ -42,56 +42,21 @@ describe('PeerUpdatePanel', () => {
     api.savePeerUpdateSettings.mockResolvedValue({ ok: true })
   })
 
-  it('defaults to notify only without development versions', async () => {
-    render(<PeerUpdatePanel />)
-    expect(await screen.findByTestId('peer-update-policy')).toHaveValue('notify')
-    expect(screen.getByTestId('peer-update-development')).not.toBeChecked()
-    expect(screen.getByText(/Nothing is transferred before that/)).toBeInTheDocument()
-    // No offer: no download/install buttons at all, the state line explains why.
-    expect(screen.getByTestId('peer-update-state')).toHaveTextContent('No connected device has a newer version.')
-    expect(screen.queryByTestId('peer-update-actions')).toBeNull()
-    expect(screen.queryByLabelText('Download from the connected device')).toBeNull()
-    expect(screen.queryByLabelText('Install from the connected device and restart')).toBeNull()
-    // Nothing changed yet: Save is shown with its text but disabled.
-    expect(screen.getByLabelText('Save setting for connected devices')).toHaveTextContent('Save')
-    expect(screen.getByLabelText('Save setting for connected devices')).toBeDisabled()
-  })
-
-  it('draws every button with an inline symbol and visible text (Viktor 26.11.: empty squares)', async () => {
-    api.getPeerUpdate.mockResolvedValue(status({ state: 'downloading', offer: OFFER, progress: { bytes: 1, total: 2 } }))
-    render(<PeerUpdatePanel />)
-    const buttons = {
-      'Download from the connected device': ['download', 'Download'],
-      'Install from the connected device and restart': ['install', 'Install'],
-      'Cancel the update from the connected device': ['xmark', 'Cancel'],
-      'Save setting for connected devices': ['save', 'Save'],
-    }
-    for (const [label, [icon, text]] of Object.entries(buttons)) {
-      const button = await screen.findByRole('button', { name: label })
-      expect(button).toHaveAttribute('title')
-      expect(button.textContent.trim()).toBe(text)
-      expect(button.querySelector(`svg.button-icon[data-icon="${icon}"]`)).not.toBeNull()
-      expect(button.querySelector('i.fas')).toBeNull()
-    }
-  })
-
-  it('shows the offer and installs on click', async () => {
+  it('shows the offer as details; buttons and setting live in the list of sources (Viktor 30.11.)', async () => {
     api.getPeerUpdate.mockResolvedValue(status({ state: 'available', offer: OFFER }))
-    api.peerUpdateAction.mockResolvedValue(status({ state: 'downloading', offer: OFFER, progress: { bytes: 1, total: 2 } }))
     render(<PeerUpdatePanel />)
     expect(await screen.findByTestId('peer-update-offer')).toHaveTextContent('Viktor-PC offers FlowShift 0.7.0-dev.90')
-    fireEvent.click(screen.getByLabelText('Install from the connected device and restart'))
-    await waitFor(() => expect(api.peerUpdateAction).toHaveBeenCalledWith('install'))
-    expect(await screen.findByLabelText('Cancel the update from the connected device')).toBeEnabled()
+    expect(screen.getByText('Connected PCs: details')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Install' })).toBeNull()
+    expect(screen.queryByTestId('peer-update-policy')).toBeNull()
+    expect(api.peerUpdateAction).not.toHaveBeenCalled()
   })
 
-  it('saves the one setting that turns on automatic install and restart', async () => {
+  it('explains the idle state without buttons', async () => {
     render(<PeerUpdatePanel />)
-    fireEvent.change(await screen.findByTestId('peer-update-policy'), { target: { value: 'install' } })
-    fireEvent.click(screen.getByTestId('peer-update-development'))
-    expect(screen.getByText(/You are told a minute before and can cancel/)).toBeInTheDocument()
-    fireEvent.click(screen.getByLabelText('Save setting for connected devices'))
-    await waitFor(() => expect(api.savePeerUpdateSettings).toHaveBeenCalledWith({ policy: 'install', allow_development: true }))
+    expect(await screen.findByTestId('peer-update-state')).toHaveTextContent('No connected device has a newer version.')
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
   })
 
   it('explains a refused package and the last result', async () => {

@@ -37,6 +37,7 @@ import remote_preview as rprev
 import runtime_model as rm
 import update_credentials
 import update_model
+import update_overview
 import usb_package
 import webgui_health
 from update_state import DOWNLOADED
@@ -298,6 +299,19 @@ def _update_status_payload(manager):
         "recovery_notices": snapshot.get("recovery_notices")
         if isinstance(snapshot.get("recovery_notices"), list) else [],
     }
+
+
+def _update_overview(payload):
+    """Overview of Software Update: installed version and every source side by
+    side (update_overview.py), with the state of the connected PCs."""
+    controller = _r("peer_update")
+    peer = None
+    if controller is not None:
+        try:
+            peer = controller.snapshot()
+        except Exception:
+            peer = None
+    return update_overview.build_overview(payload, peer)
 
 
 def _webgui_port():
@@ -1085,7 +1099,9 @@ def make_api_handler():
                 elif path == "/api/update/status":
                     manager = self._update_manager()
                     if manager is not None:
-                        self._json({"ok": True, "update": _update_status_payload(manager)})
+                        payload = _update_status_payload(manager)
+                        payload["overview"] = _update_overview(payload)
+                        self._json({"ok": True, "update": payload})
 
                 elif path == "/api/update/usb-package":
                     self._json(_usb_package_payload())
