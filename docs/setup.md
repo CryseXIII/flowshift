@@ -336,7 +336,7 @@ channel, the source, the last check and the last successful check.
   administrator rights ..."). Software Update shows it in the box "Update
   state of the other PCs", so nobody has to walk to the other PC. Older PCs
   do not report it; their row says which version they run.
-- **Update history and "Last installed"** (from `0.7.9-dev.2`): every PC keeps
+- **Update history and "Last installed"** (from `0.7.9-dev.3`): every PC keeps
   `%ProgramData%\FlowShift\updates\update_history.json` (last 200 steps,
   `src/python/update_history.py`) and Software Update shows "Last installed"
   (version, time, source: GitHub, Forgejo, the other PC by name, or by hand
@@ -345,7 +345,7 @@ channel, the source, the last check and the last successful check.
   started, installed, failed; on the sending PC offered, declined by the other
   PC, transferred, installed there). A version change without any of these
   steps is recorded at the next start as "unknown source".
-- **Kind and address of a failed GitHub check** (from `0.7.9-dev.2`): the check
+- **Kind and address of a failed GitHub check** (from `0.7.9-dev.3`): the check
   calls `api.github.com` (latest release), then `github.com` and the GitHub
   file host (`release-assets.githubusercontent.com` /
   `objects.githubusercontent.com`) for `flowshift-update.json`; the download

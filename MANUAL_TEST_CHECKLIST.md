@@ -772,7 +772,7 @@ paths of the copying device.
       saves the ZIP; installed offline on a clean PC, FlowShift and the overlay
       start.
 
-## Install over a running FlowShift; update history; GitHub check errors (`0.7.9-dev.2`)
+## Install over a running FlowShift; update history; GitHub check errors (`0.7.9-dev.3`)
 
 Viktor 30.11.: LAPTOP-K85O4NIN (USB install `0.7.1-dev.6`) needed four runs
 of the install script for `0.7.8`; it was unclear whether the connection had
@@ -864,6 +864,29 @@ Preview on on both, 24 pictures per second set.
       the tray notice "control of ... ended",
       no key stays pressed; within a few seconds the notice "... connected
       again over WireGuard ..." comes, moving to the edge controls it again.
+
+## Clipboard history sync does not slow down control (`0.7.9-dev.2`)
+
+BOOK-Viktor and LAPTOP-K85O4NIN, both `0.7.9-dev.2` or newer, Remote Preview
+on, a well filled clipboard history on BOOK-Viktor (50+ entries, some
+pictures) that the laptop does not have yet, WireGuard as it is at home.
+
+- [ ] Connect, switch to the laptop at once and move the mouse there: it
+      reacts without delay, control is not ended, the preview window comes.
+      BOOK-Viktor's Settings > Clipboard shows under "Sync clipboard history on
+      connect" a line like "History sync running: 48 entries (3.1 MB) still to
+      sync, paused while you control the other PC" (on the laptop: "... paused
+      while this PC is controlled").
+- [ ] Return to BOOK-Viktor: the line counts down and disappears; the
+      laptop's history has the entries. Event Log: `clipboard history sync
+      with device:... : on, history N item(s) ...` per link, `clipboard
+      manifest from ...: missing=N (B bytes) history_sync=on`, `... paused
+      (control)` / `... goes on`, `... done: N received`; no `forwarding
+      deactivated (fail-safe)`, no transfer retried at once.
+- [ ] Settings > Clipboard: switch "Sync clipboard history on connect" off,
+      keep "Share clipboard while connected" on, save. Copy a text on
+      BOOK-Viktor, switch, paste on the laptop: it comes; older entries are
+      not fetched on the switch (manifest line says `history_sync=off`).
 
 ## Remote preview with picture (`0.7.7-dev.1`, [Karte 833](http://kanban.thegoodhunter.vps/tasks/833))
 

@@ -93,6 +93,14 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   einen neuen Eintrag anzulegen; „Set“ legt wie bisher die Dateien selbst
   hinein. Voller Pfad und Ordnerpfad gibt es nur für Dateien, die auf diesem
   PC kopiert wurden.
+  Unter Settings > Clipboard sind zwei Schalter getrennt: „Share clipboard
+  while connected“ (das aktuell Kopierte und jede neue Kopie) und „Sync
+  clipboard history on connect“ (ältere Einträge, die der andere PC noch
+  nicht hat). Der Verlaufsabgleich läuft im Hintergrund in kleinen Portionen
+  (höchstens 4 Einträge / 2 MiB), pausiert, solange ein PC gesteuert wird oder
+  die Vorschau läuft, versucht einen Eintrag höchstens dreimal mit wachsendem
+  Abstand und beendet nie die Steuerung; darunter steht, wie viel noch
+  aussteht.
   Dateikarten zeigen je Datei eine kleine Vorschau: Bilder als Miniatur,
   GIF/APNG/animiertes WebP bewegt (immer oder nur beim Überfahren,
   einstellbar), Videos mit Standbild und kurzer stummer Vorschau beim
@@ -344,7 +352,7 @@ herunterladen und installieren), dazu zwei Kanäle:
   Problem in einfachen Worten. Settings → Software Update zeigt das im Kasten
   **Update state of the other PCs**; niemand muss mehr zum anderen PC laufen.
   Ältere PCs melden es nicht; ihre Zeile nennt dann nur ihre Version.
-- **Update-Verlauf und „Last installed“** (ab `0.7.9-dev.2`, Viktor 30.11.):
+- **Update-Verlauf und „Last installed“** (ab `0.7.9-dev.3`, Viktor 30.11.):
   Jeder PC führt `%ProgramData%\FlowShift\updates\update_history.json` (die
   letzten 200 Schritte) und zeigt unter Software Update **Last installed**
   (Version, wann, woher: GitHub, Forgejo, der andere PC mit Namen oder von
@@ -355,7 +363,7 @@ herunterladen und installieren), dazu zwei Kanäle:
   installiert. Wechselt die Version ohne einen dieser Schritte, steht beim
   nächsten Start „unknown source“ im Verlauf: kein stilles Installieren ohne
   Eintrag. Der andere PC sieht „Last installed there“ im Kasten oben.
-- **Genaue Fehlermeldung beim GitHub-Check** (ab `0.7.9-dev.2`): Der Check ruft
+- **Genaue Fehlermeldung beim GitHub-Check** (ab `0.7.9-dev.3`): Der Check ruft
   `api.github.com` (neuestes Release), dann `github.com` und die GitHub-Dateiablage
   (`release-assets.githubusercontent.com` bzw. `objects.githubusercontent.com`)
   für die Update-Beschreibung und das Setup auf. Ein Fehler nennt die Adresse
@@ -407,7 +415,7 @@ herunterladen und installieren), dazu zwei Kanäle:
   aktualisiert sich FlowShift erst bei der nächsten regulären Prüfung (15
   Minuten später); installiert man aus einem älteren Ordner, meldet der
   Installer die neuere Version.
-- **Installieren über ein laufendes FlowShift** (ab `0.7.9-dev.2`, Viktor
+- **Installieren über ein laufendes FlowShift** (ab `0.7.9-dev.3`, Viktor
   30.11.: über `0.7.1-dev.6` waren vier Läufe nötig): Ein Lauf genügt. Der
   Installer (auch Setup.exe) bittet FlowShift ums Beenden, stoppt die
   Autostart-Aufgabe, beendet danach jeden FlowShift-Prozess samt

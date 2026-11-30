@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import SettingsPanel from './SettingsPanel.jsx'
+import SettingsPanel, { historySyncText } from './SettingsPanel.jsx'
 import * as api from '../api.js'
 
 vi.mock('./SoftwareUpdateSection.jsx', () => ({ default: () => null }))
@@ -274,5 +274,21 @@ describe('SettingsPanel clipboard settings', () => {
         { action: 'return_local', mods: 1, key: 0, label: 'Second' },
       ],
     })))
+  })
+})
+
+describe('historySyncText', () => {
+  it('is empty while no history sync runs', () => {
+    expect(historySyncText(null)).toBe('')
+    expect(historySyncText({ running: false, pending_items: 3 })).toBe('')
+  })
+
+  it('names what is still pending and why it waits', () => {
+    expect(historySyncText({ running: true, pending_items: 12, pending_bytes: 3 * 1024 * 1024, paused: 'control' }))
+      .toBe('History sync running: 12 entries (3.0 MB) still to sync, paused while you control the other PC.')
+    expect(historySyncText({ running: true, pending_items: 1, pending_bytes: 2048, paused: '' }))
+      .toBe('History sync running: 1 entry (2 KB) still to sync.')
+    expect(historySyncText({ running: true, pending_items: 0, pending_bytes: 0, paused: 'preview' }))
+      .toBe('History sync running: last entries on their way, paused while the preview runs.')
   })
 })

@@ -550,14 +550,22 @@ Message shapes:
   total_file_size, available).
 - `clipboard_request_items` — `profile_id`, `item_ids[]`, `include_data`,
   `reason` (auto_sync|manual_retry|paste_request), `final_ack` (bool; `true`
-  asks the sender to wait for `clipboard_transfer_ack`).
+  asks the sender to wait for `clipboard_transfer_ack`). Since `0.7.9-dev.2`
+  the history sync sends `auto_sync` requests of at most 4 items / 2 MiB, the
+  next only after the previous portion arrived or failed, and none while a PC
+  is controlled or a preview runs; the sender serves `auto_sync` items on a
+  lane of their own (one at a time, a duplicate request for an item already
+  on it is ignored) and holds them between chunks while busy. No new message
+  type or field: older peers keep working.
 - `clipboard_sync_result` — `received`, `skipped_existing`, `manual_required`,
   `failed`.
 - `clipboard_transfer_start` — `transfer_id`, `item_id`, `sha256`, `total_size`,
   `chunk_size`, `chunk_count`, `kind`, `mime`, `file_count`, `display_name`.
 - `clipboard_transfer_chunk` — `transfer_id`, `item_id`, `chunk_index`, `offset`,
   `size`, `sha256` (optional per-chunk), `data` (base64). Chunk size stays under
-  `MAX_FRAME_SIZE` after base64 + envelope.
+  `MAX_FRAME_SIZE` after base64 + envelope; senders use 256 KiB
+  (`clipboard_protocol.link_chunk_size`) so input waits behind at most one
+  such frame, receivers accept 64 KiB up to that limit.
 - `clipboard_transfer_complete` — `transfer_id`, `item_id`, `sha256`, `status`.
 - `clipboard_transfer_ack` — `transfer_id`, `item_id`, `status: "final_complete"`.
   Sent by the receiver after it has committed `clipboard_transfer_complete`;

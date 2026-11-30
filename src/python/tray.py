@@ -2085,10 +2085,7 @@ def _start_source_edge_session_impl(source_exit_edge, target_peer, orthogonal_po
     istate.sent_tracker.clear()
     _hook_mgr.start()
     _notify_fwd_state(target_identity, True)
-    try:
-        _clip_mgr.on_profile_activated(target_identity)
-    except Exception as e:
-        log("DEBUG", f"clipboard on_activate error: {e}")
+    _clip_sync_on_activate(target_identity)
     _set_edge_session_cooldown("source", int(result.get("cooldown_ms", session.get("cooldown_ms", 600)) or session.get("cooldown_ms", 600)))
     log("INFO", f"edge session started source {source_identity} -> {target_identity} {source_exit_edge}->{target_entry_edge}")
     _clear_edge_failure()
@@ -2444,8 +2441,37 @@ def _clip_target_identities():
                                              if i != cbm.LOCAL_CLIPBOARD_IDENTITY]
 
 
+def _clip_sync_busy():
+    """Why the clipboard history sync waits now, or "" (Viktor 30.11.).
+
+    Input and the preview pictures go first: while this PC controls another,
+    is controlled, or a preview runs, history items wait.
+    """
+    if istate.active:
+        return "control"
+    with istate.lock:
+        if any(link.get("remote_forwarding_active") for link in istate.peers.values()):
+            return "controlled"
+    try:
+        if _preview_session.state != rprev.IDLE or _preview_out.get("streamer") is not None:
+            return "preview"
+    except NameError:   # preview state not built yet (start-up)
+        pass
+    return ""
+
+
+def _clip_sync_on_activate(identity):
+    """Send the manifest for the history sync off the switch path (it can wait for the line)."""
+    def _run():
+        try:
+            _clip_mgr.on_profile_activated(identity)
+        except Exception as e:
+            log("DEBUG", f"clipboard on_activate error: {e}")
+    threading.Thread(target=_run, name="clipboard-sync-start", daemon=True).start()
+
+
 _clip_mgr = ClipboardManager(CLIPBOARD_ROOT, "", _clip_send, _clip_settings, log,
-                             open_channel_fn=_clip_open_channel)
+                             open_channel_fn=_clip_open_channel, busy_fn=_clip_sync_busy)
 # File-card previews (thumbnails, animations, video stills, type icons),
 # generated in the background into a size-limited cache.
 _file_previews = cfp.FilePreviewService(os.path.join(CLIPBOARD_ROOT, "previews"),
@@ -4142,11 +4168,8 @@ def _activate_forward_peer_impl(peer, source="hotkey"):
     log("INFO", f"forwarding activated -> {istate.active_peer_label} "
                 f"({istate.active_peer}) via {source}")
     _notify_fwd_state(ident, True)
-    # Clipboard: sync missing items with this peer on activation (if enabled).
-    try:
-        _clip_mgr.on_profile_activated(ident)
-    except Exception as e:
-        log("DEBUG", f"clipboard on_activate error: {e}")
+    # Clipboard: history sync with this peer (if enabled), paced in the background.
+    _clip_sync_on_activate(ident)
     update_tray()
     web_api.publish_event({"type": "status_update"})
     return True, None
@@ -6217,6 +6240,8 @@ def build_status_snapshot():
             "overlay_hotkeys": hotkey_status_snapshot(),
             "webgui": _webgui_health_snapshot(),
             "clipboard_capture": clipboard_capture_snapshot(),
+            # History sync on connect: running, paused why, items/bytes still pending.
+            "clipboard_history_sync": _clip_mgr.history_sync_snapshot(),
             "capture_active": bool(istate.active and _hook_mgr.running),
             "connection_label": summary["label"],
             "connection_role": summary["role"],
