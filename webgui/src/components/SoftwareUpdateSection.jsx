@@ -137,12 +137,6 @@ function errorText(error) {
   return hint || error.message || error.code || JSON.stringify(error)
 }
 
-function formatRetry(seconds) {
-  if (typeof seconds !== 'number' || seconds < 0) return null
-  if (seconds < 90) return 'in about a minute'
-  return `in about ${Math.round(seconds / 60)} minutes`
-}
-
 const FOUND_STATES = new Set(['update_available', 'downloading', 'downloaded', 'waiting_for_idle', 'install_handoff', 'installing', 'restarting'])
 const HAVE_DOWNLOAD_STATES = new Set(['downloaded', 'waiting_for_idle', 'install_handoff', 'installing', 'restarting'])
 const INSTALL_RUNNING_STATES = new Set(['waiting_for_idle', 'install_handoff', 'installing', 'restarting'])
@@ -587,11 +581,6 @@ export default function SoftwareUpdateSection() {
           )}
 
           {lastError && <div className="msg-box error update-error" aria-live="polite">{lastError}</div>}
-          {lastError && update.last_error?.operation === 'check' && formatRetry(update.network_retry_seconds) && (
-            <div className="update-recovery" data-testid="update-network-retry">
-              FlowShift checks again by itself {formatRetry(update.network_retry_seconds)}.
-            </div>
-          )}
           {failedInstall && (
             <div className="update-notice warning" data-testid="update-last-install" aria-live="polite">
               <strong>Update to {failedInstall.to_version} was not installed ({formatDate(failedInstall.finished_at)})</strong>

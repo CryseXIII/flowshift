@@ -170,7 +170,10 @@ describe('SoftwareUpdateSection', () => {
     const box = await screen.findByText(/The DNS lookup failed/)
     expect(box).toHaveTextContent('Pi-hole')
     expect(box).toHaveTextContent('Details: DNS: the DNS server did not answer for api.github.com')
-    expect(screen.getByTestId('update-network-retry')).toHaveTextContent('checks again by itself in about 5 minutes')
+    const retry = screen.getByTestId('update-network-retry')
+    expect(retry).toHaveTextContent('checks again by itself in about 5 minutes')
+    // The hint stands at the source whose check failed, under its error.
+    expect(retry.closest('[data-testid="update-source-row"]')).toHaveAttribute('data-source', 'github')
     expect(screen.getByTestId('update-last-installed')).toHaveTextContent('not recorded yet')
   })
 

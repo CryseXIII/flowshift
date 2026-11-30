@@ -10,6 +10,15 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
+- `0.7.9-dev.7` (task `flowshift-main-test-update-seite-rot`, Viktor 30.11.):
+  the trial build for `0.7.9` stopped at `npm test`, 1 of 204 red
+  (`update-network-retry` missing). Fixed: the "checks again by itself" hint
+  now stands under the check error at its source row in `UpdateOverview.jsx`.
+  Open: `npm test` and the full trial build
+  `python3 scripts/publish_github_release.py build --version 0.7.9 --vom-main`
+  (not run here: no `node_modules`, npm not allowed in the autopilot). Open
+  outside this repo: the pre-merge test runner does not run the WebGUI
+  vitest suite, so a merge that breaks it goes through unseen.
 - `0.7.9-dev.6` (task `flowshift-update-seite-eine-uebersicht`, Viktor
   30.11.): Software Update starts with one overview (installed version in
   plain words, GitHub, Forgejo and connected PCs side by side with offer,

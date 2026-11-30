@@ -20,6 +20,15 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
+// After a failed check of the followed channel the runtime checks again by
+// itself (update status "network_retry_seconds"); the hint stands under the
+// error at its source.
+export function formatRetry(seconds) {
+  if (typeof seconds !== 'number' || seconds < 0) return null
+  if (seconds < 90) return 'in about a minute'
+  return `in about ${Math.round(seconds / 60)} minutes`
+}
+
 // Without the overview (older runtime) the followed channel still shows as
 // one row from the plain status fields.
 export function overviewSources(update) {
@@ -150,6 +159,11 @@ export default function UpdateOverview({
               {error && (
                 <span className="msg-box error update-source-error" data-testid="update-source-error">
                   Last error: {error}
+                </span>
+              )}
+              {error && channelSource && entry.followed && formatRetry(update.network_retry_seconds) && (
+                <span className="update-recovery" data-testid="update-network-retry">
+                  FlowShift checks again by itself {formatRetry(update.network_retry_seconds)}.
                 </span>
               )}
 

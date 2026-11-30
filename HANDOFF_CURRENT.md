@@ -2,12 +2,32 @@
 
 ## Release state
 
-- Current version: `0.7.9-dev.6` (`v0.7.8` is published, LAPTOP-K85O4NIN
+- Current version: `0.7.9-dev.7` (`v0.7.8` is published, LAPTOP-K85O4NIN
   runs it since 29.11. 11:55; main goes on towards `v0.7.9`, raised with
-  `scripts/bump_dev_version.py`; built on main `0.7.9-dev.5` from
-  `flowshift-installieren-und-update-zweiter-pc`, below, which took
-  `0.7.9-dev.5` first).
-  Task `flowshift-update-seite-eine-uebersicht` (Viktor 30.11.: BOOK-Viktor on
+  `scripts/bump_dev_version.py`).
+  Task `flowshift-main-test-update-seite-rot` (Viktor 30.11.: trial build
+  `publish_github_release.py build --version 0.7.9 --vom-main` on main
+  `9ff27c2` stopped at `npm test`, 1 of 204 red, test "names the kind of
+  network failure ..." found no `update-network-retry`):
+  - Cause, not time-dependent: `flowshift-installieren-und-update-zweiter-pc`
+    showed the retry hint only while `lastError` was set;
+    `flowshift-update-seite-eine-uebersicht` sets `lastError` to null for
+    every check error (the error moved to its source row in the overview).
+    Its round-3 merge of main (`539cf70`) combined both without a conflict,
+    so the hint could never show. The page was wrong, the test right.
+  - Fix: the hint ("FlowShift checks again by itself in about N minutes",
+    `network_retry_seconds`) now stands under "Last error" in the followed
+    GitHub/Forgejo row of `UpdateOverview.jsx` (`formatRetry` moved there);
+    the dead block in `SoftwareUpdateSection.jsx` is gone. The test also
+    checks that the hint is in the GitHub row.
+  - Why the pre-merge check missed it: the autopilot test runner runs only
+    the Python tests that work without Windows; vitest and `vite build` run
+    nowhere before the merge (no Forgejo CI workflow in this repo, no
+    `node_modules` in the autopilot working copy), and both tasks wrote
+    "WebGUI tests not run here". The first run of vitest is the build step
+    of `publish_github_release.py`.
+  - Not run here: `npm test`, `vite build` and the full trial build.
+- Previous: `0.7.9-dev.6`. Task `flowshift-update-seite-eine-uebersicht` (Viktor 30.11.: BOOK-Viktor on
   `0.7.8-dev.5` was offered `0.7.8` by the laptop and could not tell why that
   is newer; separate areas for GitHub/Forgejo and connected PCs):
   - New pure module `update_overview.py` (installer list, `build_release.ps1`
