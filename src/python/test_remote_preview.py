@@ -83,13 +83,17 @@ class MessageTests(unittest.TestCase):
         ok, fields = rp.parse_message(_request(extra="ignored", image=b"x".hex()))
         self.assertTrue(ok)
         self.assertEqual(fields, {"type": rp.PREVIEW_REQUEST, "session_id": "abc123", "fps": 15,
-                                  "max_width": 960, "monitor": "cursor", "cursor_crop": False})
+                                  "max_width": 960, "monitor": "cursor", "cursor_crop": False,
+                                  "cursor_overlay": False})
 
     def test_build_request_round_trip(self):
         msg = rp.build_request("s-1", {"enabled": True, "fps": 20, "monitor": 1})
         ok, fields = rp.parse_message(msg)
         self.assertTrue(ok)
         self.assertEqual((fields["fps"], fields["max_width"], fields["monitor"]), (20, 960, 1))
+        # Since 0.7.9 the source asks for the mouse apart from the pictures.
+        self.assertIs(fields["cursor_overlay"], True)
+        self.assertIs(rp.parse_message(dict(msg, cursor_overlay="yes"))[1]["cursor_overlay"], False)
 
     def test_session_id_rules(self):
         for sid in ("", None, 5, "a" * 65, "has space", "bad\nline", "ümlaut"):

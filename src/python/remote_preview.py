@@ -186,6 +186,9 @@ def build_request(session_id, settings):
         "max_width": settings["max_width"],
         "monitor": settings["monitor"],
         "cursor_crop": settings["cursor_crop"],
+        # Since 0.7.9: send the mouse apart from the pictures (preview_cursor)
+        # and leave it out of them; older targets ignore the field.
+        "cursor_overlay": True,
     }
 
 
@@ -235,6 +238,7 @@ def parse_message(msg):
             return False, REASON_INVALID_REQUEST
         fields["monitor"] = msg["monitor"]
         fields["cursor_crop"] = msg["cursor_crop"]
+        fields["cursor_overlay"] = msg.get("cursor_overlay") is True
     if kind == PREVIEW_REJECT:
         reason = msg.get("reason")
         if not (isinstance(reason, str) and _REASON_RE.match(reason)):
