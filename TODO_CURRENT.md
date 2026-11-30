@@ -10,7 +10,24 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- Main is `0.7.9-dev.1` (task `flowshift-verbindung-bricht-mit-vorschau-ab`:
+- `0.7.9-dev.3` (task `flowshift-update-seite-eine-uebersicht`, Viktor
+  30.11.): Software Update starts with one overview (installed version in
+  plain words, GitHub, Forgejo and connected PCs side by side with offer,
+  newer-or-not and why, last check, last error, setting at the source) and
+  one Check/Download/Install flow for every source (best offer chosen);
+  backport PR of a publication raises `VERSION` to `X.Y.(Z+1)-dev.1`
+  (`publish_github_release.py ruecktrag`, AGENTS.md 7 and 13). Open: WebGUI
+  tests `SoftwareUpdateSection.test.jsx`, `PeerUpdatePanel.test.jsx` and
+  `vite build` (not run here); `MANUAL_TEST_CHECKLIST.md` "Software Update
+  overview" on both PCs. Overlap with `flowshift-installieren-und-update-zweiter-pc`
+  (branch at `0.7.9-dev.2`, not merged): its `update_history.py` feeds
+  "Last installed" and "Update history" of the overview (fields
+  `last_installed`, `history`); when merging, keep the overview and drop
+  that branch's extra "Last installed" cell of the removed summary grid and
+  its own history `<details>` in `SoftwareUpdateSection.jsx`. Still open
+  there: record every check (event for each GitHub/Forgejo check with its
+  result) in `update_history.py`, so the history lists checks too.
+- `0.7.9-dev.1` (task `flowshift-verbindung-bricht-mit-vorschau-ab`:
   input before clipboard before preview pictures on every link, preview parts
   dropped instead of queued, no more 1 s send limit; real adapter before VPN,
   other way at once after a broken link, control offered again; GDI capture of

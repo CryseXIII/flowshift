@@ -964,40 +964,88 @@ kbd {
   background: linear-gradient(var(--accent2), var(--accent));
 }
 
-.update-summary {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1px;
-  margin-bottom: 14px;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--border);
-}
+/* Software Update overview (Viktor 30.11.): installed version, then one list
+   of sources side by side; rows and their controls stay touch sized. */
+.update-overview { display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px; }
 
-.update-summary > div {
+.update-installed {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 0;
   padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   background: var(--bg-base);
+  color: var(--text-dim);
+  font-size: .82rem;
 }
 
-.update-summary span,
-.update-settings-grid label > span:first-child {
+.update-installed-version { color: var(--text); font-size: 1.15rem; }
+
+.update-sources {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.update-source {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-base);
+  color: var(--text-dim);
+  font-size: .8rem;
+}
+
+.update-source.selected { border-color: var(--accent); }
+.update-source-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 44px; }
+.update-source-pick { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+.update-source-pick input { width: 22px; height: 22px; accent-color: var(--accent); }
+.update-source-name { color: var(--text); font-weight: 600; }
+.update-source-channel { color: var(--text-muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; }
+.update-badge { padding: 1px 7px; border: 1px solid var(--border); border-radius: 10px; font-size: .7rem; }
+.update-badge.best { border-color: var(--accent); color: var(--accent); }
+.update-source-offer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.update-source-offer strong { color: var(--text); }
+.update-source-compare.newer { color: var(--green); }
+.update-source-compare.older { color: var(--text-muted); }
+.update-source-meta { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; font-size: .74rem; }
+.update-source-meta strong { color: var(--text); font-weight: 500; }
+.update-source-error { padding: 6px 8px; font-size: .76rem; }
+.update-source-setting { display: flex; flex-direction: column; gap: 6px; margin-top: auto; }
+.update-source-setting label:not(.update-checkbox) { display: flex; flex-direction: column; gap: 4px; }
+.update-source-setting select {
+  min-height: 44px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-base);
+  color: var(--text);
+  font-size: .82rem;
+}
+.update-source-setting .update-checkbox { min-height: 44px; }
+.update-source-setting .update-checkbox input { width: 22px; height: 22px; }
+
+.update-flow { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; color: var(--text-dim); font-size: .82rem; }
+
+.update-history-box { margin-top: 14px; color: var(--text-dim); font-size: .8rem; }
+.update-history-box h4 { margin: 0 0 6px; color: var(--text); font-size: .85rem; }
+.update-history-box ul { margin: 0; padding-left: 18px; }
+.update-history-box li { padding: 3px 0; }
+
+.update-settings-grid label > span:first-child,
+.update-source-setting label > span:first-child {
   color: var(--text-muted);
   font-size: .68rem;
   letter-spacing: .05em;
   text-transform: uppercase;
-}
-
-.update-summary strong {
-  overflow: hidden;
-  color: var(--text);
-  font-size: .82rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .update-message,
@@ -1740,11 +1788,11 @@ kbd {
   .sidebar-footer .version,
   .sidebar .status-row span { display: none; }
   .main { padding: 20px 16px; }
-  .update-summary { grid-template-columns: 1fr 1fr; }
+  .update-sources { grid-template-columns: 1fr 1fr; }
 }
 
 @media (max-width: 560px) {
-  .update-summary,
+  .update-sources,
   .update-steps,
   .update-settings-grid { grid-template-columns: 1fr; }
   .update-actions .btn { flex: 1; }

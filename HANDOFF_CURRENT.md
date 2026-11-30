@@ -2,9 +2,49 @@
 
 ## Release state
 
-- Current version: `0.7.9-dev.1` (`v0.7.8` is published, LAPTOP-K85O4NIN
-  runs it since 29.11. 11:55; main goes on towards `v0.7.9`, raised with
-  `scripts/bump_dev_version.py`). Task
+- Current version: `0.7.9-dev.3` (`v0.7.8` is published, LAPTOP-K85O4NIN
+  runs it since 29.11. 11:55; main goes on towards `v0.7.9`; `0.7.9-dev.2`
+  belongs to the open branch of `flowshift-installieren-und-update-zweiter-pc`).
+  Task `flowshift-update-seite-eine-uebersicht` (Viktor 30.11.: BOOK-Viktor on
+  `0.7.8-dev.5` was offered `0.7.8` by the laptop and could not tell why that
+  is newer; separate areas for GitHub/Forgejo and connected PCs):
+  - New pure module `update_overview.py` (installer list, `build_release.ps1`
+    and its test): `explain_version` ("Development state 5 on the way to
+    0.7.8", "Release 0.7.8"), `compare_versions` (newer/same/older with the
+    reason in one sentence), `channel_after` (stays on Development/Stable
+    after the install), `build_overview(update_payload, peer_snapshot)`:
+    sources `github`, `forgejo`, `peer` (followed channel first) with offer,
+    comparison, status line, last check, last error (code), `selectable`,
+    `best` (highest offered version, tie: followed channel), policy per
+    source. Only the followed channel is checked; the other one says "Not
+    checked ... Follow". `web_api` adds it as `update.overview` to
+    `GET /api/update/status` (`_update_overview`, peer snapshot of the
+    `peer_update` controller).
+  - WebGUI: `UpdateOverview.jsx` replaces the summary grid at the top of
+    `SoftwareUpdateSection.jsx` (installed card, list of source rows with
+    radio for offering sources, "Best offer", "Follow GitHub/Forgejo",
+    Policy of the followed channel, setting of the connected PCs saved on
+    change, check errors at their row). One Check/Download/Install row below
+    for every source (`runPeerAction` for the peer offer, Cancel while it is
+    fetched/waits); Channel and Policy selects left the settings grid;
+    "Update history" box renders `update.history`. `PeerUpdatePanel.jsx` is
+    now "Connected PCs: details" (trust, progress, waiting, refused package,
+    last result, log) without own buttons/setting; exports
+    `PEER_ERROR_TEXT`. Touch: rows, selects, checkboxes and buttons 44 px.
+  - Rule after a publication (point 5): after `v0.7.8` `plan` reported
+    BLOCKED ("v0.7.8 already exists") because only the next build run raised
+    `VERSION`, and main stayed at `0.7.8-dev.5` below the release. Now
+    `publish_github_release.ruecktrag` adds one commit `VERSION` =
+    `X.Y.(Z+1)-dev.1` to the backport branch while main is still at
+    `X.Y.Z-dev.N` (`version_after_release`); an existing branch is checked
+    by `_backport_problem` (merge -s ours alone, or plus exactly that VERSION
+    commit); `plan` names the backport PR as the way out. AGENTS.md 7/13 and
+    `docs/setup.md` say so.
+  - Tests: `test_update_overview` (13), `test_web_api_updates` (overview in
+    the status), `test_publish_github_release` (backport raises only
+    VERSION; merging it alone unblocks `plan`) green here. WebGUI tests and
+    `vite build` not run here (no `node_modules`).
+- Before: `0.7.9-dev.1`, task
   `flowshift-verbindung-bricht-mit-vorschau-ab` (Viktor 29.11., log of
   BOOK-Viktor `0.7.8-dev.5`):
   - Cause of the breaks under preview load, confirmed in code: input,

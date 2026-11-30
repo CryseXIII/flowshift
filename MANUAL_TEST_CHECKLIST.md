@@ -980,6 +980,34 @@ device ID), A has the higher version. Details and the log lines:
       `packaging/test_release_packaging.ps1`, PowerShell parsing of
       `update_flowshift.ps1`.
 
+## Software Update overview: one list of sources, one flow (`0.7.9-dev.3`)
+
+BOOK-Viktor (Development) and LAPTOP-K85O4NIN (Stable), both on `0.7.9-dev.3`
+or newer, connected.
+
+- [ ] Settings > Software Update on BOOK-Viktor: "Installed on this PC" names
+      the version in plain words (for example "Development state 3 on the way
+      to 0.7.9") and "This PC follows Development (Forgejo)".
+- [ ] The list shows Forgejo (Development, "Followed by this PC", last check,
+      what it offers), GitHub (Stable, "Not checked ... Click Follow") and
+      the connected PCs side by side; on a phone or narrow window one under
+      the other, every control at least finger-sized.
+- [ ] While the laptop runs a newer version, its row says what it offers,
+      why that is newer, that BOOK-Viktor stays on Development afterwards, and
+      carries "Best offer" with its round button chosen; Download and Install
+      below take it, Cancel stops it while it is fetched.
+- [ ] The laptop's page shows GitHub first; a failed check stands in the
+      GitHub row as "Last error: ..." in plain words.
+- [ ] Changing the setting of the connected PCs in their row is saved at once
+      ("Setting for updates from connected PCs saved.").
+- [ ] "Follow GitHub" on BOOK-Viktor switches to Stable and checks at once;
+      "Follow Forgejo" switches back.
+- [ ] Update history below the flow lists the steps once the update history
+      (`update_history.py`) is in main; before that it says "No update steps
+      recorded yet."
+- [ ] WebGUI `npm test` (`SoftwareUpdateSection.test.jsx`,
+      `PeerUpdatePanel.test.jsx`) and `npm run build`.
+
 ## Update both PCs from one place; every offer answered (`0.7.8-dev.5`)
 
 BOOK-Viktor (sender) and LAPTOP-K85O4NIN (receiver). The laptop runs

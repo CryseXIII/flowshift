@@ -309,6 +309,23 @@ Unter WebGUI → Settings → Software Update stehen drei Policies bereit:
 `notify` (nur melden), `download` (selbst herunterladen) und `install` (selbst
 herunterladen und installieren), dazu zwei Kanäle:
 
+- **Übersicht oben** (ab `0.7.9-dev.3`, Viktor 30.11.): die installierte
+  Version in Klartext („Development state 5 on the way to 0.7.8“ bzw.
+  „Release 0.7.8“), welcher Kanal gilt und „Last installed“, darunter EINE
+  Liste der Quellen nebeneinander: GitHub (Stable), Forgejo (Development) und
+  verbundene PCs, je Quelle was sie anbietet, ob das neuer ist und warum,
+  letzte Prüfung, letzter Fehler in einfachen Worten und ihre Einstellung
+  (Policy des gefolgten Kanals, „Follow GitHub/Forgejo“ beim anderen Kanal,
+  Policy und Haken „Also accept development versions“ der verbundenen PCs).
+  Darunter ein einziger Ablauf **Check**, **Download**, **Install** für alle
+  Quellen: das beste Angebot ist vorgewählt, ein anderes per Runde-Knopf
+  wählbar; das Angebot eines verbundenen PCs nutzt dieselben Knöpfe. Darunter
+  der Update-Verlauf. Versionsregel: `0.7.8-dev.N` sind Vorabstände auf dem
+  Weg zu `0.7.8`, die Veröffentlichung `0.7.8` ist neuer als alle, danach
+  kommt `0.7.9-dev.1`. Ein PC auf Development bekommt eine Veröffentlichung
+  von einem verbundenen PC nur, wenn sie wirklich neuer ist, und bleibt danach
+  auf Development.
+
 - **Stable** (Voreinstellung jeder neuen Installation): nur stabile Versionen
   aus GitHub `releases/latest`. Das ist der Weg für alle Rechner außer Viktors
   Entwicklungs-Laptops: Der Rechner braucht dafür **kein Git, kein Node.js und
@@ -389,16 +406,15 @@ herunterladen und installieren), dazu zwei Kanäle:
   zwei gekoppelte FlowShift-PCs verbunden, bietet der PC mit der höheren
   Version dem anderen sein installiertes Programm an (Programmdateien und
   fertige WebGUI, mit Liste aller Dateien samt SHA-256). Der PC mit der
-  niedrigeren Version entscheidet unter Settings → Software Update →
-  **Updates from connected devices**, mit denselben drei Stufen:
+  niedrigeren Version entscheidet unter Settings → Software Update in der
+  Zeile des verbundenen PCs in der Quellenliste, mit denselben drei Stufen:
   `notify` (**Voreinstellung**: nur anzeigen, übertragen wird erst nach Klick
-  auf den Pfeil-nach-unten-Knopf (herunterladen) oder den Ein/Aus-Knopf
-  (installieren und neu starten); jeder Knopf zeigt beim Darueberfahren,
-  was er tut), `download` (selbst holen und
+  auf **Download** oder **Install** (installieren und neu starten) im
+  gemeinsamen Ablauf; Details im Kasten „Connected PCs: details“), `download` (selbst holen und
   prüfen, Installieren per Klick) und `install` (selbst holen, prüfen,
   installieren und FlowShift neu starten). Wer Viktors Wunsch „wird
   geupdatet und neu gestartet“ will, stellt diese eine Auswahl auf
-  „Download, install and restart automatically“ und speichert. Regeln:
+  „Download, install and restart automatically“ (wird sofort gespeichert). Regeln:
   nur Geräte aus der eigenen Geräteliste (mit Geräte-ID) zählen, das Paket
   wird über die dort eingetragene Adresse geholt und das Gegenüber muss mit
   derselben Geräte-ID antworten; Angebote von Geräten ohne Eintrag mit

@@ -232,21 +232,50 @@ Kill switch: **Ctrl+Alt+Shift+Win+F12** stops forwarding and quits the runtime.
 ## Updates and rollback
 
 The WebGUI Software Update section can notify, download automatically, or
-download and install automatically. It shows the installed version, the
-channel, the source, the last check and the last successful check.
+download and install automatically. Since `0.7.9-dev.3` (Viktor 30.11.) it
+starts with one overview (`update_overview.py`, `GET /api/update/status`
+field `overview`, `UpdateOverview.jsx`):
+
+- **Installed on this PC**: the version in plain words ("Development state 5
+  on the way to 0.7.8" or "Release 0.7.8"), which channel this PC follows,
+  "Last installed" (version, time, source; recorded by the update history of
+  `update_history.py` once that task is merged, else "not recorded yet") and
+  the status.
+- **One list of sources side by side**: GitHub (Stable), Forgejo
+  (Development) and the connected PCs. Each row says what the source offers,
+  whether that is newer and why (for example "0.7.8 is the finished release;
+  0.7.8-dev.5 is a development state on the way to it"), the last check, the
+  last error of a check in plain words, and, for an offer, whether this PC
+  stays on its channel after the install. The row carries its own setting:
+  the policy of the followed channel, "Follow GitHub"/"Follow Forgejo" on the
+  other channel (switches and checks at once), and the policy and the tick
+  "Also accept development versions" of the connected PCs (saved on change).
+- **One flow**: Check, Download and Install below the list work with the
+  chosen source; the best offer (highest version, on a tie the followed
+  channel) is chosen by default, another offering source can be picked with
+  its round button. An offer of a connected PC uses the same Download and
+  Install buttons (and Cancel while it is fetched or waits).
+- **Update history** under the flow: every entry the update history records
+  (offers, transfers, installs, with time, version and source).
+
+The version rule shown under the list: `0.7.8-dev.N` are development states
+on the way to `0.7.8`, the release `0.7.8` is newer than all of them, and
+`0.7.9-dev.1` is the first development state after it. A PC on Development
+gets a release from a connected PC only when it is really newer than its own
+version, and stays on Development afterwards.
 
 - **Updates from connected devices** (from `0.7.1-dev.2`): when this PC is
   connected to one of its paired devices (in the device list with device ID)
   and that device runs a newer FlowShift, the device offers its installed
-  version. The box "Updates from connected devices" in Software Update shows
-  the offer and has its own setting with the same three levels: "Notify only"
-  (default: nothing is transferred before you click the download button,
-  an arrow pointing down, or the install button, the power symbol, which
-  installs and restarts), "Download automatically" and "Download, install
+  version. The offer is a row in the list of sources (see above) with its own
+  setting with the same three levels: "Notify only"
+  (default: nothing is transferred before you click Download or Install,
+  which installs and restarts), "Download automatically" and "Download, install
   and restart automatically" (FlowShift tells you a minute before, never
-  restarts during a transfer, a clipboard action or forwarding, and the
-  cross button stops it). Each button shows its meaning when you point at it;
-  the floppy disk saves the setting. A PC on Stable takes development versions from another PC only
+  restarts during a transfer, a clipboard action or forwarding, and Cancel
+  stops it). The box "Connected PCs: details" below keeps the one-time
+  permission, progress, refused packages, the last result and what happened.
+  A PC on Stable takes development versions from another PC only
   with the tick "Also accept development versions" (for your own PCs). The
   package is checked file by file before anything is installed, never an
   older version is installed, and a broken transfer continues where it
@@ -433,15 +462,18 @@ both repositories on the machine that publishes, never on the PCs.
    version it would become (`0.7.0`), the last GitHub release, every commit
    since then, and anything that blocks (tag exists already, version not newer,
    GitHub `master` not a fast forward of `main`).
-   "Tag exists already" right after a publication means `main` still carries
-   the published version: the next build run raises it with `python3
-   scripts/bump_dev_version.py` (`0.7.2-dev.4` becomes `0.7.3-dev.1` once
-   `v0.7.2` is tagged, AGENTS.md 7; `--check` and
-   `src/python/test_bump_dev_version.py` are red until then). The script reads
+   "Tag exists already ... main is still at X.Y.Z-dev.N" right after a
+   publication means the backport PR of step 7 is not merged yet: merging it
+   puts `main` on the next development version at once (`0.7.8-dev.5` becomes
+   `0.7.9-dev.1`, AGENTS.md 7; after `v0.7.8` main stayed at `0.7.8-dev.5`
+   until the next build run, and Development PCs hung behind the release). A
+   build run that comes first raises it the same way with `python3
+   scripts/bump_dev_version.py`; `--check` and
+   `src/python/test_bump_dev_version.py` are red until then. The script reads
    the tags locally and from Forgejo and GitHub (`git ls-remote --tags`; an
    unreachable remote is skipped): the tag sits on the release commit, which
    reaches `main` only with the backport, so a checkout that fetched just
-   `main` does not have it yet. The backport of step 7 never touches `VERSION`.
+   `main` does not have it yet. The backport of step 7 changes `VERSION` only.
 2. Before asking Viktor: run the full regression of AGENTS.md section 5 "Before
    a stable release" (Windows lanes included) and list what is new, untested or
    known broken. The release build itself is proven green before the approval
@@ -494,7 +526,9 @@ both repositories on the machine that publishes, never on the PCs.
    end of `assets`: the script creates the branch
    `task/release-v0.7.0-nach-main` from `origin/main`, runs
    `git merge -s ours --no-edit origin/release/v0.7.0` there (main's content
-   stays, the diff is empty, `VERSION` stays the development version), pushes
+   stays) and, while `main` is still at `0.7.0-dev.N`, one commit that raises
+   `VERSION` to `0.7.1-dev.1` (the only file of the PR's diff; empty diff when
+   `main` already went on), pushes
    only that branch to Forgejo (never forced, no tags, nothing to GitHub) and
    opens its PR through the Forgejo API with git's credential for `origin`
    (without it, it prints the compare link). It prints which PR to merge:
@@ -508,8 +542,8 @@ both repositories on the machine that publishes, never on the PCs.
    console only (with Viktor's approval of the version); bot runs keep their
    ban on `git merge`. `flowshift-github release` passes every subcommand
    through, so `ruecktrag` needs no change there.
-8. The next development version (`0.7.1-dev.1`) comes with the next own
-   commit on `main`.
+8. `main` stands on the next development version (`0.7.1-dev.1`) as soon as
+   the backport PR is merged; the next own commit goes on with `0.7.1-dev.2`.
 
 `.github/workflows/release.yml` no longer starts on tags; it can only be run
 by hand on GitHub and would only work again with a paid or unlocked account.

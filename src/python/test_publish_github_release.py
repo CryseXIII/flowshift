@@ -551,12 +551,16 @@ class BackportTests(PublishTests):
     def test_next_build_run_raises_version_after_a_publication(self):
         """Covered by PublishTests; setUp here already raised VERSION to 0.7.1-dev.1."""
 
-    def test_publish_pushes_a_content_neutral_backport_branch(self):
+    def test_publish_pushes_a_backport_branch_that_raises_only_version(self):
+        """Viktor 30.11.: main stands on the next development version right after the merge."""
         branch = run(self.forgejo, "rev-parse", f"refs/heads/{self.BRANCH}")
-        self.assertEqual(run(self.forgejo, "rev-parse", f"{branch}^1"), self.main_before)
-        self.assertEqual(run(self.forgejo, "rev-parse", f"{branch}^2"), self.release)
-        self.assertEqual(run(self.forgejo, "diff", "--name-only", self.main_before, branch), "")
-        self.assertEqual(run(self.forgejo, "show", f"{branch}:VERSION"), "0.7.0-dev.51")
+        merge = run(self.forgejo, "rev-parse", f"{branch}^1")
+        self.assertEqual(run(self.forgejo, "rev-parse", f"{merge}^1"), self.main_before)
+        self.assertEqual(run(self.forgejo, "rev-parse", f"{merge}^2"), self.release)
+        self.assertEqual(run(self.forgejo, "diff", "--name-only", self.main_before, merge), "")
+        self.assertEqual(run(self.forgejo, "diff", "--name-only", self.main_before, branch), "VERSION")
+        self.assertEqual(run(self.forgejo, "show", f"{self.main_before}:VERSION"), "0.7.0-dev.51")
+        self.assertEqual(run(self.forgejo, "show", f"{branch}:VERSION"), "0.7.1-dev.1")
         # Only the branch is new: no further tags, GitHub untouched by the backport.
         self.assertEqual(run(self.forgejo, "tag", "--list").split(), ["v0.6.3", "v0.7.0"])
         self.assertEqual(run(self.github, "rev-parse", "refs/heads/master"), self.release)
@@ -564,6 +568,7 @@ class BackportTests(PublishTests):
         self.assertEqual(run(self.publisher, "worktree", "list").count("\n"), 0)
         text = self.out.getvalue()
         self.assertIn(f"Backport branch {self.BRANCH} pushed", text)
+        self.assertIn("VERSION raised to 0.7.1-dev.1", text)
         self.assertIn("PR not opened automatically", text)
         self.assertIn(f"To merge: the PR {self.BRANCH} -> main", text)
 
@@ -642,6 +647,24 @@ class BackportTests(PublishTests):
     def test_rejects_unstable_versions(self):
         with self.assertRaises(ReleaseError):
             release_script.ruecktrag("0.7.1-dev.1", self.publisher, "origin", out=io.StringIO())
+
+    def test_merging_the_backport_alone_puts_main_on_the_next_development_version(self):
+        """Without any build run in between (after v0.7.8 main stayed at 0.7.8-dev.5)."""
+        run(self.seed, "reset", "--quiet", "--hard", self.main_before)
+        run(self.seed, "push", "--quiet", "--force", str(self.forgejo), "main:refs/heads/main")
+        self.assertTrue(any("main is still at 0.7.0-dev.51" in p and self.BRANCH in p
+                            for p in self.plan().problems), self.plan().problems)
+        self.merge_pr()
+        self.assertEqual(run(self.forgejo, "show", "refs/heads/main:VERSION"), "0.7.1-dev.1")
+        plan = self.plan()
+        self.assertEqual(plan.problems, [])
+        self.assertEqual(plan.target, "0.7.1")
+
+    def test_version_after_release(self):
+        self.assertEqual(release_script.version_after_release("0.7.8-dev.5", "0.7.8"), "0.7.9-dev.1")
+        self.assertEqual(release_script.version_after_release("0.7.8", "0.7.8"), "0.7.9-dev.1")
+        self.assertIsNone(release_script.version_after_release("0.7.9-dev.1", "0.7.8"))
+        self.assertIsNone(release_script.version_after_release("0.7.9-dev.4\n", "0.7.8"))
 
     test_plan_is_read_only_and_lists_the_changes = None
     test_publish_needs_approval_and_the_planned_version = None

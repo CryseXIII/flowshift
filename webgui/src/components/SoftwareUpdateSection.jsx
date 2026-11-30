@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import * as api from '../api.js'
 import ButtonIcon from './ButtonIcon.jsx'
 import UsbPackagePanel from './UsbPackagePanel.jsx'
-import PeerUpdatePanel from './PeerUpdatePanel.jsx'
+import PeerUpdatePanel, { PEER_ERROR_TEXT } from './PeerUpdatePanel.jsx'
+import UpdateOverview, { overviewSources } from './UpdateOverview.jsx'
 import PeerUpdateStates from './PeerUpdateStates.jsx'
 
 const ACTIVE_STATES = new Set([
@@ -180,6 +181,17 @@ function outcomeMessage(name, next) {
   return null
 }
 
+function peerErrorText(error) {
+  if (!error) return null
+  return PEER_ERROR_TEXT[error.code] || error.message || error.code
+}
+
+const PEER_RUNNING = new Set(['downloading', 'waiting', 'installing'])
+
+function peerSource(next) {
+  return (next?.overview?.sources || []).find((entry) => entry.id === 'peer') || null
+}
+
 function operationMarker(name, next) {
   if (name === 'check') return `${next.last_check_at}|${next.state}`
   return `${next.state}|${next.last_error?.at || ''}`
@@ -203,6 +215,9 @@ export default function SoftwareUpdateSection() {
   // runtime is restarting for an install (the status call fails meanwhile).
   const pendingRef = useRef(null)
   const restartingRef = useRef(false)
+  // Source the one Check / Download / Install row works with; null = the
+  // best offer of the overview (else the followed channel).
+  const [chosenSource, setChosenSource] = useState(null)
 
   const reportOutcome = (next) => {
     const pending = pendingRef.current
@@ -222,6 +237,7 @@ export default function SoftwareUpdateSection() {
     const next = payload?.update
     if (!next || typeof next !== 'object') throw new Error('Update status response is invalid')
     fastPollingRef.current = ACTIVE_STATES.has(next.state) || next.operation_active === true
+      || PEER_RUNNING.has(peerSource(next)?.peer_state)
     if (!ACTIVE_STATES.has(next.state)) restartingRef.current = false
     reportOutcome(next)
     setUpdate(next)
@@ -343,6 +359,68 @@ export default function SoftwareUpdateSection() {
     }
   }
 
+  // Download / Install of an offer of a connected PC: the same buttons as for
+  // GitHub and Forgejo (Viktor 30.11.: one flow for every source).
+  const runPeerAction = async (action) => {
+    if (operationRef.current) return
+    operationRef.current = action
+    setOperation(action)
+    setMessage(null)
+    try {
+      await api.peerUpdateAction(action)
+      if (!mountedRef.current) return
+      const text = {
+        download: 'Fetching the package from the connected PC. It is checked file by file before anything is installed.',
+        install: 'Installing the version of the connected PC: FlowShift restarts by itself as soon as it is idle.',
+        cancel: 'Update from the connected PC cancelled.',
+      }[action]
+      setMessage({ type: 'success', text })
+      await refresh()
+    } catch (error) {
+      if (mountedRef.current) setMessage({ type: 'error', text: PEER_ERROR_TEXT[error.message] || error.message })
+    } finally {
+      operationRef.current = null
+      if (mountedRef.current) setOperation(null)
+    }
+  }
+
+  const savePeerSetting = async (value) => {
+    if (saving) return
+    setSaving(true)
+    setMessage(null)
+    try {
+      await api.savePeerUpdateSettings(value)
+      if (!mountedRef.current) return
+      setMessage({ type: 'success', text: 'Setting for updates from connected PCs saved.' })
+      await refresh()
+    } catch (error) {
+      if (mountedRef.current) setMessage({ type: 'error', text: error.message })
+    } finally {
+      if (mountedRef.current) setSaving(false)
+    }
+  }
+
+  // Follow the other channel (GitHub Stable or Forgejo Development) and check
+  // it right away.
+  const followSource = async (entry) => {
+    if (saving || !entry?.channel) return
+    setSaving(true)
+    setMessage(null)
+    try {
+      await api.saveUpdateSettings({ ...draft, channel: entry.channel })
+      if (!mountedRef.current) return
+      dirtyRef.current = false
+      setDraft((current) => ({ ...current, channel: entry.channel }))
+      setChosenSource(null)
+    } catch (error) {
+      if (mountedRef.current) setMessage({ type: 'error', text: error.message })
+      return
+    } finally {
+      if (mountedRef.current) setSaving(false)
+    }
+    await runOperation('check', api.checkForUpdates)
+  }
+
   const state = update?.state
   const authoritativeBusy = ACTIVE_STATES.has(state) || update?.operation_active === true
   const busy = Boolean(operation) || authoritativeBusy
@@ -363,13 +441,31 @@ export default function SoftwareUpdateSection() {
     : null
   const installCause = failedInstall ? (INSTALL_CAUSES[failedInstall.cause] || INSTALL_CAUSES.other) : null
   const installedOk = lastInstall && lastInstall.result === 'success' && lastInstall.installed ? lastInstall : null
-  const lastError = failedInstall && update?.last_error?.code === 'update_install_failed'
+  // A failed check is shown at its source in the overview.
+  const lastError = (failedInstall && update?.last_error?.code === 'update_install_failed')
+    || update?.last_error?.operation === 'check'
     ? null
     : errorText(update?.last_error)
   const notices = (update?.recovery_notices || []).filter((notice) => !TECHNICAL_NOTICES.has(notice?.code)
     && !(failedInstall && notice?.code === 'interrupted_operation'))
   const access = update?.development_access
-  const source = update?.source
+  const sources = update ? overviewSources(update) : []
+  const followedId = update?.channel === 'development' ? 'forgejo' : 'github'
+  const selectableIds = sources.filter((entry) => entry.selectable).map((entry) => entry.id)
+  const selected = (chosenSource && selectableIds.includes(chosenSource) && chosenSource)
+    || update?.overview?.best || followedId
+  const selectedEntry = sources.find((entry) => entry.id === selected) || sources[0] || null
+  const peer = peerSource(update)
+  const peerSelected = Boolean(selected === 'peer' && peer)
+  const peerRunning = PEER_RUNNING.has(peer?.peer_state)
+  const downloadEnabled = peerSelected
+    ? !busy && !peerRunning && peer.peer_state !== 'downloaded' && Boolean(peer.offered_version)
+    : canDownload
+  const installEnabled = peerSelected
+    ? !busy && !peerRunning && Boolean(peer.offered_version)
+    : canInstall
+  const peerCancellable = peerSelected && (peer.peer_state === 'downloading' || peer.peer_state === 'waiting')
+  const history = Array.isArray(update?.history) ? update.history : null
 
   return (
     <section className="settings-group software-update" aria-labelledby="software-update-title">
@@ -385,22 +481,22 @@ export default function SoftwareUpdateSection() {
         <p className="update-muted">Loading update status...</p>
       ) : (
         <>
-          <div className="update-summary">
-            <div><span>Installed</span><strong>{update.current_version || 'Unknown'}</strong></div>
-            <div><span>Latest</span><strong>{update.latest_version || 'Not checked'}</strong></div>
-            <div><span>Channel</span><strong data-testid="update-channel">{CHANNEL_LABELS[update.channel] || update.channel}</strong></div>
-            <div>
-              <span>Source</span>
-              <strong data-testid="update-source">
-                {source?.url ? <a href={source.url} target="_blank" rel="noreferrer">{source.label}</a> : (source?.label || 'Unknown')}
-              </strong>
-            </div>
-            <div><span>Last check</span><strong>{formatDate(update.last_check_at)}</strong></div>
-            <div><span>Last successful check</span><strong>{formatDate(update.last_successful_check_at)}</strong></div>
-            <div><span>Status</span><strong>{STATE_LABELS[state] || state || 'Unknown'}</strong></div>
-          </div>
+          <UpdateOverview
+            update={update}
+            stateLabel={STATE_LABELS[state] || state || 'Unknown'}
+            sources={sources}
+            selected={selected}
+            onSelect={setChosenSource}
+            draft={draft}
+            onChangeSetting={changeSetting}
+            onFollow={followSource}
+            onSavePeerSetting={savePeerSetting}
+            busy={busy || saving}
+            errorText={errorText}
+            peerErrorText={peerErrorText}
+          />
 
-          <ol className="update-steps" data-testid="update-steps" aria-label="Update steps">
+          <ol className="update-steps" data-testid="update-steps" aria-label="Update steps" hidden={peerSelected}>
             {updateSteps(update, failedInstall).map(([label, status, text]) => (
               <li key={label} className={`update-step ${status}`} data-status={status}>
                 <i className={`fas ${STEP_ICONS[status]}`} aria-hidden="true" />
@@ -496,22 +592,6 @@ export default function SoftwareUpdateSection() {
           ))}
 
           <div className="update-settings-grid">
-            <label>
-              <span>Channel</span>
-              <select value={draft.channel} onChange={(event) => changeSetting('channel', event.target.value)}>
-                <option value="stable">Stable (GitHub releases, recommended)</option>
-                {/* No "Forgejo" on a Stable PC (MANUAL_TEST_CHECKLIST.md "Stable update channel"). */}
-                <option value="development">Development (every merged version, own network only)</option>
-              </select>
-            </label>
-            <label>
-              <span>Policy</span>
-              <select value={draft.policy} onChange={(event) => changeSetting('policy', event.target.value)}>
-                <option value="notify">Notify only</option>
-                <option value="download">Download automatically</option>
-                <option value="install">Download and install automatically</option>
-              </select>
-            </label>
             <label className="update-checkbox">
               <input type="checkbox" checked={draft.enabled} onChange={(event) => changeSetting('enabled', event.target.checked)} />
               <span>Enable automatic updates</span>
@@ -580,16 +660,52 @@ export default function SoftwareUpdateSection() {
             </div>
           )}
 
-          <div className="update-actions">
-            <button className="btn btn-outline btn-sm" onClick={() => runOperation('check', api.checkForUpdates)} disabled={busy}>
-              {operation === 'check' ? 'Checking...' : 'Check'}
-            </button>
-            <button className="btn btn-secondary btn-sm" onClick={() => runOperation('download', api.downloadUpdate)} disabled={!canDownload}>
-              {operation === 'download' ? 'Downloading...' : 'Download'}
-            </button>
-            <button className="btn btn-primary btn-sm" onClick={() => runOperation('install', api.installUpdate)} disabled={!canInstall} title={update.blocked_reason || ''}>
-              {operation === 'install' ? 'Installing...' : 'Install'}
-            </button>
+          <div className="update-flow" data-testid="update-flow">
+            <span data-testid="update-selected-source">
+              {selectedEntry?.offered_version && selectedEntry.selectable
+                ? `Download and Install take ${selectedEntry.offered_version} from ${selectedEntry.label}.`
+                : `Check asks ${selectedEntry?.label || 'the followed source'}; connected PCs offer a newer version by themselves.`}
+            </span>
+            <div className="update-actions">
+              <button className="btn btn-outline btn-sm btn-touch" onClick={() => runOperation('check', api.checkForUpdates)} disabled={busy}
+                title="Check the followed source (GitHub or Forgejo) now">
+                {operation === 'check' ? 'Checking...' : 'Check'}
+              </button>
+              <button className="btn btn-secondary btn-sm btn-touch"
+                onClick={() => (peerSelected ? runPeerAction('download') : runOperation('download', api.downloadUpdate))}
+                disabled={!downloadEnabled}
+                title={peerSelected ? `Download from ${peer.label}` : 'Download from the followed source'}>
+                <ButtonIcon name="download" /> {operation === 'download' ? 'Downloading...' : 'Download'}
+              </button>
+              <button className="btn btn-primary btn-sm btn-touch"
+                onClick={() => (peerSelected ? runPeerAction('install') : runOperation('install', api.installUpdate))}
+                disabled={!installEnabled}
+                title={peerSelected ? `Install from ${peer.label} and restart FlowShift` : (update.blocked_reason || 'Install and restart FlowShift')}>
+                <ButtonIcon name="install" /> {operation === 'install' ? 'Installing...' : 'Install'}
+              </button>
+              {peerCancellable && (
+                <button className="btn btn-ghost btn-sm btn-touch" onClick={() => runPeerAction('cancel')} disabled={Boolean(operation)}
+                  title="Cancel the update from the connected PC" aria-label="Cancel the update from the connected PC">
+                  <ButtonIcon name="xmark" /> Cancel
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="update-history-box" data-testid="update-history">
+            <h4>Update history</h4>
+            {history && history.length > 0 ? (
+              <ul>
+                {history.map((entry, index) => (
+                  <li key={`${entry.at}-${entry.event}-${index}`} data-event={entry.event}>
+                    <span className="update-muted">{formatDate(entry.at)}</span>{' '}
+                    {entry.text}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <span className="update-muted">No update steps recorded yet.</span>
+            )}
           </div>
 
           {!update.development_mode && <PeerUpdatePanel />}

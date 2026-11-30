@@ -19,9 +19,11 @@ It publishes ONLY with Viktor's explicit approval for exactly this version
   ruecktrag --version X.Y.Z brings the release commit into Forgejo main's
             history (GitHub master must stay a fast forward of main): branch
             task/release-vX.Y.Z-nach-main from origin/main plus 'git merge -s
-            ours --no-edit origin/release/vX.Y.Z' (main's content unchanged,
-            diff empty, VERSION stays the development version), pushed to
-            Forgejo only (never force, no tags), and its PR opened through the
+            ours --no-edit origin/release/vX.Y.Z' (main's content unchanged)
+            plus, while main is still at X.Y.Z-dev.N, one commit that raises
+            VERSION to X.Y.(Z+1)-dev.1 (the only file of its diff; Viktor
+            30.11.: after v0.7.8 main stayed at 0.7.8-dev.5 and Development PCs
+            hung behind the release), pushed to Forgejo only (never force, no tags), and its PR opened through the
             Forgejo API with git's credential for origin (else the compare link
             is printed). Viktor merges that PR as a merge commit. publish and
             assets run it by themselves; repeated runs reuse branch and PR.
@@ -166,9 +168,10 @@ def make_plan(repo=REPO_ROOT, forgejo_remote=FORGEJO_REMOTE, github_url=GITHUB_U
 
     tag = f"v{target}"
     if tag in github_tags or tag in forgejo_tags:
-        problems.append(f"{tag} already exists (GitHub or Forgejo); raise VERSION on main "
-                        f"first (to {next_dev_after(target)} or higher: the next build run's "
-                        f"'python3 scripts/bump_dev_version.py' does it)")
+        problems.append(f"{tag} already exists (GitHub or Forgejo) and main is still at "
+                        f"{main_version}; merge the backport PR {backport_branch(tag)} (it "
+                        f"raises VERSION to {next_dev_after(target)}), else the next build run's "
+                        f"'python3 scripts/bump_dev_version.py' does it")
     if last and parse_semver(target) <= parse_semver(last[1:]):
         problems.append(f"{tag} is not newer than the last GitHub release {last}")
     if github_master:
@@ -474,11 +477,43 @@ def remote_tag_commit(repo, remote, tag):
 # -- Backport (Ruecktrag) of the release commit into Forgejo main ----------------------------------
 # GitHub master is the release commit; the next publish needs it as an ancestor of Forgejo main
 # (fast forward only). A 'git merge -s ours' brings it into main's history and keeps main's
-# content (empty diff, VERSION stays the development version). The script pushes a branch and
-# opens its PR; Viktor merges it in Forgejo. Bot runs keep their 'git merge' ban.
+# content. While main is still at X.Y.Z-dev.N (a development state of the release, now older
+# than it), a second commit raises VERSION to X.Y.(Z+1)-dev.1, so main stands on the next
+# development version as soon as the PR is merged and Development PCs never hang behind the
+# release; VERSION is the only file of the PR's diff. The script pushes a branch and opens its
+# PR; Viktor merges it in Forgejo. Bot runs keep their 'git merge' ban.
 
 def backport_branch(tag):
     return f"task/release-{tag}-nach-main"
+
+
+def version_after_release(main_version, version):
+    """VERSION the backport sets on main: X.Y.(Z+1)-dev.1 while main is not newer than the
+    release ``version`` (still at X.Y.Z-dev.N), else None (main already went on)."""
+    try:
+        main = parse_semver(main_version.strip())
+    except (AttributeError, ValueError):
+        return next_dev_after(version)
+    return next_dev_after(version) if main <= parse_semver(version) else None
+
+
+def _backport_problem(repo, release_commit, commit, version):
+    """None when ``commit`` is a backport of the release: the content-neutral 'merge -s ours'
+    (first parent main), alone or followed by the one VERSION commit; else what is wrong."""
+    if not is_ancestor(repo, release_commit, commit):
+        return "it does not contain the release commit"
+    merge = commit
+    if len(git(repo, "rev-list", "--parents", "-n", "1", commit).split()) == 2:
+        merge = git(repo, "rev-parse", f"{commit}^1")
+        if git(repo, "diff", "--name-only", merge, commit) != "VERSION":
+            return "its last commit changes more than VERSION"
+        if git(repo, "show", f"{commit}:VERSION") != next_dev_after(version):
+            return f"its VERSION is not {next_dev_after(version)}"
+    if len(git(repo, "rev-list", "--parents", "-n", "1", merge).split()) != 3:
+        return "it is no merge of the release"
+    if git(repo, "diff", "--name-only", f"{merge}^1", merge):
+        return "its merge changes files"
+    return None
 
 
 def is_ancestor(repo, ancestor, descendant):
@@ -600,11 +635,10 @@ def ruecktrag(version, repo=REPO_ROOT, forgejo_remote=FORGEJO_REMOTE, pulls=None
         commit = remote_branch.split()[0]
         git(repo, "fetch", "--quiet", forgejo_remote,
             f"+refs/heads/{branch}:refs/remotes/{forgejo_remote}/{branch}")
-        base = git(repo, "rev-parse", f"{commit}^1")
-        if (not is_ancestor(repo, release_commit, commit)
-                or git(repo, "diff", "--name-only", base, commit)):
-            raise ReleaseError(f"{branch} exists on Forgejo but is no content-neutral merge of "
-                               f"{tag}; never forced, check it by hand")
+        problem = _backport_problem(repo, release_commit, commit, version)
+        if problem:
+            raise ReleaseError(f"{branch} exists on Forgejo but is no backport of {tag} "
+                               f"({problem}); never forced, check it by hand")
         print(f"{branch} already exists on Forgejo ({commit[:12]}), reused.", file=out)
     else:
         worktree = Path(tempfile.mkdtemp(prefix="flowshift-ruecktrag-"))
@@ -618,18 +652,29 @@ def ruecktrag(version, repo=REPO_ROOT, forgejo_remote=FORGEJO_REMOTE, pulls=None
                 raise ReleaseError("the backport merge changed files; nothing pushed")
             if not is_ancestor(worktree, release_commit, commit):
                 raise ReleaseError("the backport merge does not contain the release commit")
+            raised = version_after_release(git(worktree, "show", f"{main_commit}:VERSION"), version)
+            if raised:
+                (worktree / "VERSION").write_text(f"{raised}\n", encoding="utf-8")
+                git(worktree, "commit", "--quiet", "-m",
+                    f"VERSION {raised}: main steht nach {tag} sofort auf der naechsten "
+                    f"Entwicklungsversion", "--", "VERSION")
+                commit = git(worktree, "rev-parse", "HEAD")
             # A new branch only: no --force, no tags, nothing to GitHub.
             git(worktree, "push", "--quiet", forgejo_remote, f"{commit}:refs/heads/{branch}")
         finally:
             git(repo, "worktree", "remove", "--force", str(worktree), check=False)
         print(f"Backport branch {branch} pushed to Forgejo ({commit[:12]}): "
-              f"{FORGEJO_BRANCH} + git merge -s ours {release_ref}, diff empty, VERSION "
-              f"unchanged.", file=out)
+              f"{FORGEJO_BRANCH} + git merge -s ours {release_ref}"
+              + (f", VERSION raised to {raised} (the only file of the diff)." if raised
+                 else ", diff empty, VERSION unchanged (main already went on)."), file=out)
 
     title = f"FlowShift: Release {tag} in {FORGEJO_BRANCH} zuruecktragen (merge -s ours)"
     body = (f"Bringt den Release-Commit {release_commit[:12]} von {tag} in die Historie von "
             f"{FORGEJO_BRANCH}, damit die naechste Version per Fast Forward nach GitHub geht. "
-            f"Diff leer, VERSION bleibt die Entwicklungsversion.\n\n"
+            f"Einzige Aenderung: VERSION auf {next_dev_after(version)}, solange main noch auf "
+            f"{version}-dev.N stand (main steht damit sofort auf der naechsten "
+            f"Entwicklungsversion, Development-PCs haengen nicht hinter {tag}); sonst Diff "
+            f"leer.\n\n"
             "Mergen mit 'Merge-Commit erstellen', nie Squash oder Rebase (sonst fehlt der "
             "Release-Commit wieder).\n")
     url = None
