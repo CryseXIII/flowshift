@@ -254,6 +254,11 @@ class TrayEdgeHandoverTests(unittest.TestCase):
     def link(self):
         return self.tray.find_link_by_identity(PEER_IDENTITY)
 
+    def peer_address_stored(self):
+        with self.tray.istate.lock:
+            return any(isinstance(p, dict) and p.get("addresses")
+                       for p in self.tray.istate.config.get("peers", []) or [])
+
     def control_tray(self, peer):
         """The peer starts controlling the tray PC (fwd_state active=True)."""
         peer.send({"type": "fwd_state", "active": True, "source_name": "LAPTOP"})
@@ -498,6 +503,9 @@ class TrayEdgeHandoverTests(unittest.TestCase):
         self.assertEqual((row["kind"], row["own_edges"], row["remote_edges"], row["mirror_edges"]),
                          ("different", ["north"], ["east"], ["west"]))
         self.assertEqual(status["edge_switching"]["arrangement_mismatches"][0]["peer_identity"], PEER_IDENTITY)
+        # The inbound link stores the peer's address (one save under istate.lock)
+        # on its own thread; count the saves only once that one is through.
+        self.assertTrue(wait_until(self.peer_address_stored), "peer address never stored")
         saves = len(self.saved_configs)
         result = self.tray.mirror_arrangement(PEER_IDENTITY)
         self.assertTrue(result["ok"], result)

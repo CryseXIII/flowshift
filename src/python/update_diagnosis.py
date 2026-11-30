@@ -39,6 +39,8 @@ _CODE = re.compile(r"^[a-z0-9][a-z0-9_:.-]{0,63}$")
 _VERSION = re.compile(r"^[0-9A-Za-z.+-]{1,64}$")
 _TIME = re.compile(r"^[0-9T:.+Z-]{1,40}$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+_HOST = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
+SOURCES = ("github", "forgejo", "peer", "manual", "unknown")
 MAX_TEXT = 600
 CHANNELS = ("stable", "development")
 VARIANTS = ("installed", "usb", "source")
@@ -49,10 +51,16 @@ OPERATIONS = ("check", "download", "install")
 # the hints of the WebGUI (SoftwareUpdateSection.jsx), shortened to one line.
 PROBLEM_TEXT = {
     "offline": "No internet connection on that PC.",
-    "dns_error": "github.com could not be found from that PC (internet or DNS).",
+    "dns_error": "The DNS lookup failed on that PC (no internet, or the DNS server of its network, "
+                 "for example a Pi-hole, did not answer).",
+    "dns_blocked": "A DNS filter in the network of that PC (for example Pi-hole) blocks GitHub "
+                   "(the name resolves to 0.0.0.0).",
+    "tls_error": "The secure connection (TLS) failed on that PC: usually a security program or proxy "
+                 "that inspects HTTPS, or a wrong clock.",
+    "proxy_error": "The proxy set on that PC refused the connection to GitHub.",
     "timeout": "GitHub did not answer in time (internet connection of that PC).",
-    "transport_error": "The connection to GitHub failed (internet connection, proxy or a security "
-                       "program that inspects HTTPS on that PC).",
+    "transport_error": "The connection to GitHub was cut off (internet connection, proxy or a "
+                       "security program on that PC).",
     "rate_limit": "GitHub refused the check for now (too many requests from that network); "
                   "it works again within an hour.",
     "server_error": "GitHub had a server problem; the next check usually works.",
@@ -140,6 +148,19 @@ def _choice(value, allowed):
     return value if value in allowed else None
 
 
+def _host(value):
+    return value if isinstance(value, str) and _HOST.match(value) else None
+
+
+def _installed(value):
+    """``last_installed`` of the update history in plain fields, or None."""
+    if not isinstance(value, dict) or not _version(value.get("version")):
+        return None
+    peer = _text(value.get("peer"), 80)
+    return {"version": value["version"], "at": _time(value.get("at")),
+            "source": _choice(value.get("source"), SOURCES), "peer": peer or None}
+
+
 def _text(value, limit=MAX_TEXT):
     if not isinstance(value, str):
         return ""
@@ -189,7 +210,9 @@ def build(snapshot, *, app_version, variant, settings=None, layout=LAYOUT_INSTAL
             "operation": _choice(error.get("operation"), OPERATIONS),
             "at": _time(error.get("at")),
             "message": _text(error.get("message"), 200),
+            "host": _host(error.get("host")),
         }
+    msg["last_installed"] = _installed(snapshot.get("last_installed"))
     if install is not None and _version(install.get("to_version")):
         msg["last_install"] = {
             "result": _code(install.get("result")),
@@ -236,7 +259,9 @@ def validate(msg):
             "operation": _choice(error.get("operation"), OPERATIONS),
             "at": _time(error.get("at")),
             "message": _text(error.get("message"), 200),
+            "host": _host(error.get("host")),
         }
+    clean["last_installed"] = _installed(msg.get("last_installed"))
     if install is not None and _version(install.get("to_version")):
         clean["last_install"] = {
             "result": _code(install.get("result")),
@@ -259,7 +284,8 @@ def problem_text(diagnosis):
         known = PROBLEM_TEXT.get(error["code"])
         word = _OPERATION_WORD.get(error.get("operation"), "update step")
         if known:
-            return f"The last {word} failed: {known}"
+            host = error.get("host")
+            return f"The last {word} failed: {known}" + (f" Address: {host}." if host else "")
         # A code of a newer sender: its own line, else its raw message.
         return (diagnosis.get("sender_text")
                 or f"The last {word} failed: {error.get('message') or error['code']}")

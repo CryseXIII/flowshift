@@ -615,11 +615,28 @@ Settings > Software Update > "Update state of the other PCs"
  "last_check_at": "2026-11-28T18:55:00Z", "last_successful_check_at": "2026-11-28T18:55:00Z",
  "elevated": false,
  "error": {"code": "not_elevated", "operation": "install", "at": "2026-11-28T18:55:10Z",
-           "message": "..."},
+           "message": "...", "host": "api.github.com"},
  "last_install": {"result": "rolled_back", "from_version": "0.7.8", "to_version": "0.7.9",
                   "cause": "installer_failed", "finished_at": "...", "installed": false},
+ "last_installed": {"version": "0.7.8", "at": "2026-11-29T11:54:00Z", "source": "manual",
+                    "peer": null},
  "text": "The last install failed: ..."}
 ```
+
+Since `0.7.9`: `error.host` is the address of the failed request
+(`api.github.com` for the release, `github.com` and the GitHub file host
+`release-assets.githubusercontent.com`/`objects.githubusercontent.com` for the
+update description and the installer, the Forgejo host on the development
+channel; only a host name passes `validate`), and network failures carry their
+kind as code: `dns_error` (DNS server did not answer or does not know the
+name), `dns_blocked` (the name resolves to `0.0.0.0`/loopback: a DNS filter
+such as Pi-hole), `tls_error` (certificate not trusted, handshake), `timeout`,
+`offline` (refused, no route), `proxy_error`, `transport_error` (cut off),
+`rate_limit` (403 with `X-RateLimit-Remaining: 0` or 429), `http_error` (other
+403, unexpected status), `server_error`. `last_installed` comes from the update
+history (`update_history.py`): version, time and `source`
+`github`/`forgejo`/`peer`/`manual`/`unknown` with the other PC's name for
+`peer`. Older senders leave both out.
 
 `variant` `installed`/`usb`/`source`, `layout` `installed`/`unpacked_package`
 /`source_checkout`, `elevated` whether the runtime has administrator rights

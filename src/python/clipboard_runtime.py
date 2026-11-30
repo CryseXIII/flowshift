@@ -54,6 +54,12 @@ _UPDATE_DEFER_LOG_INTERVAL_SECONDS = 30.0
 _STREAM_V2_MAINTENANCE_INTERVAL_SECONDS = 1.0
 _STREAM_V2_LOG_INTERVAL_SECONDS = 5.0
 _STREAM_V2_LOG_KEYS_MAX = 256
+# A cancelled transfer is remembered this long after its session is dropped,
+# so a late offer or resume_request for it is refused instead of opening a
+# fresh stage nobody feeds (it held the peer's next transfer until its
+# preflight timeout).
+_STREAM_V2_ENDED_TTL_SECONDS = 600.0
+_STREAM_V2_ENDED_MAX = 512
 
 # History sync on connect (Viktor 30.11.: right after switching over, dozens of
 # history items went out at once, the clipboard sends timed out and were tried
@@ -134,6 +140,7 @@ class ClipboardManager:
         self._completed_receipts = {}      # transfer_id -> peer/item/payload receipt
         self._deleted_receive_items = set()  # (identity, item_id) commit tombstones
         self._stream_v2_sessions = {}      # transfer_id -> {identity, stage, direction, last_state}
+        self._stream_v2_cancelled = {}     # transfer_id -> (identity, monotonic) after the drop
         self._stream_v2_journal_store = None
         self._stream_v2_last_maintenance = None
         self._stream_v2_log_times = {}     # rate-limit key -> last monotonic log time
@@ -1042,7 +1049,29 @@ class ClipboardManager:
 
     def unregister_stream_v2_session(self, transfer_id):
         with self._lock:
-            return self._stream_v2_sessions.pop(str(transfer_id), None) is not None
+            return self._drop_stream_v2_session_locked(str(transfer_id))
+
+    def _drop_stream_v2_session_locked(self, transfer_id):
+        """Remove a session; a cancelled one is remembered (``_stream_v2_was_cancelled``)."""
+        record = self._stream_v2_sessions.pop(transfer_id, None)
+        if record is None:
+            return False
+        if getattr(record["stage"], "cancel_reason", None):
+            now = time.monotonic()
+            ended = self._stream_v2_cancelled
+            for tid, (_identity, at) in list(ended.items()):
+                if now - at > _STREAM_V2_ENDED_TTL_SECONDS:
+                    del ended[tid]
+            while len(ended) >= _STREAM_V2_ENDED_MAX:
+                del ended[next(iter(ended))]
+            ended[transfer_id] = (record.get("identity"), now)
+        return True
+
+    def _stream_v2_was_cancelled(self, transfer_id, identity):
+        with self._lock:
+            entry = self._stream_v2_cancelled.get(str(transfer_id))
+        return (entry is not None and entry[0] == identity
+                and time.monotonic() - entry[1] <= _STREAM_V2_ENDED_TTL_SECONDS)
 
     def _stream_v2_record(self, transfer_id):
         with self._lock:
@@ -1494,6 +1523,11 @@ class ClipboardManager:
             return
         record = self._stream_v2_record(transfer_id)
         existing_session = None
+        if record is None and self._stream_v2_was_cancelled(transfer_id, identity):
+            # Cancelled and already purged here: a resume_request still in
+            # flight from the sender must not reopen it.
+            _reject("transfer_terminal")
+            return
         if record is not None:
             session = record["stage"]
             if (not isinstance(session, ctv2.ReceiverSession) or record.get("identity") != identity
@@ -1776,7 +1810,7 @@ class ClipboardManager:
                     # timeout purges its partials (run_stream_v2_maintenance).
                     continue
                 if state in STREAM_V2_TERMINAL_STATES:
-                    self._stream_v2_sessions.pop(transfer_id, None)
+                    self._drop_stream_v2_session_locked(transfer_id)
                     continue
                 sessions += 1
                 if state in STREAM_V2_IDLE_STATES and getattr(stage, "durably_checkpointed", False):

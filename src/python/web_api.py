@@ -288,6 +288,13 @@ def _update_status_payload(manager):
         # the explanation in Software Update; the raw error stays in update.log.
         "last_install": snapshot.get("last_install")
         if isinstance(snapshot.get("last_install"), dict) else None,
+        # Update history (update_history.py): "Last installed: version, when,
+        # from where" and every offer, transfer and install, newest first.
+        "last_installed": snapshot.get("last_installed")
+        if isinstance(snapshot.get("last_installed"), dict) else None,
+        "history": snapshot.get("history") if isinstance(snapshot.get("history"), list) else [],
+        # Seconds until the automatic re-check after a network failure.
+        "network_retry_seconds": snapshot.get("network_retry_seconds"),
         "recovery_notices": snapshot.get("recovery_notices")
         if isinstance(snapshot.get("recovery_notices"), list) else [],
     }

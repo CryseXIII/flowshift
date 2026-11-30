@@ -120,6 +120,60 @@ describe('SoftwareUpdateSection', () => {
     expect(screen.queryByText(/NOT-CONNECTED/)).toBeNull()
   })
 
+  it('shows last installed with source, the update history, and the other PC\'s last install', async () => {
+    api.getUpdateStatus.mockResolvedValue(response({
+      state: 'up_to_date',
+      latest_version: '0.4.0',
+      last_installed: {
+        version: '0.4.0', at: '2026-11-29T11:54:00Z', event: 'installed', source: 'peer', peer: 'BOOK-Viktor',
+        source_label: 'the other PC BOOK-Viktor',
+      },
+      history: [
+        { at: '2026-11-29T11:54:00Z', event: 'installed', text: 'Installed 0.4.0 (was 0.3.9) from the other PC BOOK-Viktor.' },
+        { at: '2026-11-29T11:50:00Z', event: 'offer_received', text: 'BOOK-Viktor offered FlowShift 0.4.0.' },
+      ],
+    }))
+    api.getStatus.mockResolvedValue({
+      peers: [{
+        identity: 'device:aa', name: 'LAPTOP-K85O4NIN',
+        update_diagnosis: {
+          available: true, connected: true, version: '0.4.0', variant: 'usb', channel: 'stable',
+          automatic: true, policy: 'install', text: 'Up to date.', problem: '',
+          last_installed: { version: '0.4.0', at: '2026-11-29T11:54:00Z', source: 'manual', peer: null },
+        },
+      }],
+    })
+    render(<SoftwareUpdateSection />)
+
+    const last = await screen.findByTestId('update-last-installed')
+    expect(last).toHaveTextContent('0.4.0')
+    expect(last).toHaveTextContent('the other PC BOOK-Viktor')
+    const history = screen.getByTestId('update-history')
+    expect(history).toHaveTextContent('Update history (2)')
+    expect(history.querySelectorAll('li')).toHaveLength(2)
+    expect(history.querySelector('li[data-event="offer_received"]')).toHaveTextContent('BOOK-Viktor offered FlowShift 0.4.0.')
+    expect(await screen.findByTestId('peer-update-last-installed')).toHaveTextContent('from an installation by hand')
+  })
+
+  it('names the kind of network failure, the address and the automatic re-check', async () => {
+    api.getUpdateStatus.mockResolvedValue(response({
+      state: 'error',
+      latest_version: null,
+      network_retry_seconds: 300,
+      last_error: {
+        code: 'dns_error', operation: 'check', host: 'api.github.com', at: '2026-11-29T11:55:16Z',
+        message: 'DNS: the DNS server did not answer for api.github.com (no internet yet, or the DNS server of the network is off; at home: is the Pi-hole running?)',
+      },
+    }))
+    render(<SoftwareUpdateSection />)
+
+    const box = await screen.findByText(/The DNS lookup failed/)
+    expect(box).toHaveTextContent('Pi-hole')
+    expect(box).toHaveTextContent('Details: DNS: the DNS server did not answer for api.github.com')
+    expect(screen.getByTestId('update-network-retry')).toHaveTextContent('checks again by itself in about 5 minutes')
+    expect(screen.getByTestId('update-last-installed')).toHaveTextContent('Not recorded yet')
+  })
+
   it('renders installed/latest status, controls, and plaintext release notes', async () => {
     render(<SoftwareUpdateSection />)
 

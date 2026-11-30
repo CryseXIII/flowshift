@@ -66,7 +66,33 @@ class BuildAndShowTests(unittest.TestCase):
         snap = laptop_snapshot(last_error={"code": "transport_error", "operation": "check",
                                            "at": "2026-11-28T18:50:00Z"}, elevated=True)
         view = self._roundtrip(diag.build(snap, app_version="0.7.8", variant="usb", settings=SETTINGS))
-        self.assertTrue(view["text"].startswith("The last check failed: The connection to GitHub failed"))
+        self.assertTrue(view["text"].startswith("The last check failed: The connection to GitHub was cut off"))
+        self.assertNotIn("Address:", view["text"])
+
+    def test_failed_check_names_kind_and_host(self):
+        """Viktor 30.11.: the other PC shows which address failed and how
+        (DNS with the Pi-hole of the home network, DNS filter, TLS)."""
+        for code, host, words in (
+                ("dns_error", "api.github.com", "Pi-hole"),
+                ("dns_blocked", "release-assets.githubusercontent.com", "0.0.0.0"),
+                ("tls_error", "github.com", "inspects HTTPS")):
+            snap = laptop_snapshot(last_error={"code": code, "operation": "check", "host": host,
+                                               "at": "2026-11-29T11:55:16Z"}, elevated=True)
+            view = self._roundtrip(diag.build(snap, app_version="0.7.9", variant="usb", settings=SETTINGS))
+            self.assertEqual(view["error"]["host"], host)
+            self.assertIn(words, view["text"])
+            self.assertTrue(view["text"].endswith(f"Address: {host}."), view["text"])
+        bad = diag.validate({"type": diag.T_DIAGNOSIS, "version": "0.7.9", "error": {
+            "code": "dns_error", "host": "evil host/../x"}})
+        self.assertIsNone(bad["error"]["host"])
+
+    def test_last_installed_crosses_the_link(self):
+        snap = laptop_snapshot(state="up_to_date", last_error=None, elevated=True, latest_version="0.7.9",
+                               last_installed={"version": "0.7.9", "at": "2026-11-29T11:54:00Z",
+                                               "source": "peer", "peer": "BOOK-Viktor", "text": "x"})
+        view = self._roundtrip(diag.build(snap, app_version="0.7.9", variant="usb", settings=SETTINGS))
+        self.assertEqual(view["last_installed"], {"version": "0.7.9", "at": "2026-11-29T11:54:00Z",
+                                                  "source": "peer", "peer": "BOOK-Viktor"})
 
     def test_failed_install_run_without_current_error(self):
         snap = laptop_snapshot(state="update_available", last_error=None, elevated=True, last_install={

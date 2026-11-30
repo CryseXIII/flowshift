@@ -10,7 +10,17 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- `0.7.9-dev.4` (task `flowshift-kante-zurueck-bei-ungleicher-anordnung`):
+- Branch is `0.7.9-dev.5` (task `flowshift-installieren-und-update-zweiter-pc`:
+  installer stops a running FlowShift in one run, GitHub check names the kind
+  of failure and the host and re-checks by itself, update history with
+  "Last installed" on both PCs). Open, only on Windows: one run of
+  `install_flowshift.bat` over the running version on LAPTOP-K85O4NIN while
+  linked to BOOK-Viktor, and Check, Download, Install over Stable at the next
+  publication (`MANUAL_TEST_CHECKLIST.md` "Install over a running FlowShift;
+  update history; GitHub check errors", `docs/install_test_checklist.md` J2);
+  PowerShell parse of `install_flowshift.ps1` on Windows; WebGUI tests
+  `SoftwareUpdateSection.test.jsx` and `vite build` (not run here).
+- Main has `0.7.9-dev.4` (task `flowshift-kante-zurueck-bei-ungleicher-anordnung`):
   the pointer a PC drives never starts a switch on the controlled PC; an edge
   there that leads back brings the mouse home (`edge_home`, older controller:
   `fwd_control request_deactivate`), control watchdog, arrangement hint with
@@ -22,7 +32,7 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
   shows no `wheel` while BOOK-Viktor scrolled with two fingers: the precision
   touchpad does not deliver scrolling to the low-level hook; next step would
   be Raw Input of the touchpad (HID digitizer) while forwarding.
-- Main has `0.7.9-dev.3` (task `flowshift-zeiger-rueckkehr-zu-frueh`, on top
+- Before that `0.7.9-dev.3` (task `flowshift-zeiger-rueckkehr-zu-frueh`, on top
   of main `0.7.9-dev.2`: the target injects received moves as absolute
   positions from its real pointer, no second pointer acceleration; the
   preview gets the target's mouse apart from the pictures (`preview_cursor`)

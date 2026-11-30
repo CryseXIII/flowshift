@@ -2,7 +2,77 @@
 
 ## Release state
 
-- Current version: `0.7.9-dev.4` (`v0.7.8` is published, LAPTOP-K85O4NIN
+- Current version: `0.7.9-dev.5` (`v0.7.8` is published, main goes on
+  towards `v0.7.9`; built on main `0.7.9-dev.4` from
+  `flowshift-kante-zurueck-bei-ungleicher-anordnung`, below). Task `flowshift-installieren-und-update-zweiter-pc`
+  (Viktor 30.11.: LAPTOP-K85O4NIN went from USB `0.7.1-dev.6` to `0.7.8` only
+  after four manual runs of the install script; unclear whether the
+  connection installed too; BOOK-Viktor's log 29.11. 11:55:16 "The last check
+  failed: The connection to GitHub failed", 11:56:43 "Up to date"):
+  - Installer stop (cause found in code, not run on Windows): the old
+    `Wait-FlowShiftPortsClosed` counted every TCP entry on 45781/45782, also
+    TIME_WAIT entries (owner PID 0) that Windows keeps ~2 min after FlowShift
+    closed its links to BOOK-Viktor; after 20 s the run failed with "ports
+    still used by another program", restarted the old FlowShift (which linked
+    again), so the next run met the same. New stop block in
+    `install_flowshift.ps1` (`Get-FlowShiftPortUsers` only living owners,
+    TCP+UDP, WebGUI port from `webgui\config.json`; `Get-FlowShiftProcessSet`
+    program folder + tray/service/overlay_host from another folder + child
+    tree incl. `msedgewebview2.exe`, never the own ancestors or
+    installer/updater; `Stop-RunningFlowShift`: control socket, then
+    `Stop-ScheduledTask`, 15 s grace, kill children first, one deadline
+    `$StopTimeoutSec` 60 s, error and `install.log` name what still runs;
+    `Move-InstallDirAside` retries 30 s and names file holders through the
+    Windows Restart Manager `Get-InstallDirLockers`; `Fail` logs the run state).
+    Uninstaller wait filters TIME_WAIT too. Marker `manual_install.json` gets
+    `installed_by` (`setup` from `FlowShift.iss` `-InstalledBy setup`, `usb`,
+    `script`) and `previous_version`. Contract tests `test_install_stop.py`.
+  - GitHub check: `update_client.classify_network_error` (DNS no answer /
+    unknown with Pi-hole hint, `dns_blocked` after one resolve finds only
+    `0.0.0.0`/loopback, `tls_error`, `proxy_error`, timeout with seconds,
+    refused/no route `offline`, reset `transport_error`); HTTP: `rate_limit`
+    only for 403 + `X-RateLimit-Remaining: 0` or 429 (reset time), other 403
+    `http_error`. Every error has `host` (`api.github.com`, `github.com`,
+    `release-assets.githubusercontent.com`, Forgejo); `UpdateResult.host`,
+    `last_error.host`, download errors too (`update_download._network_failure`),
+    sent in `peer_update_diagnosis.error.host`. `UpdateManager` re-checks
+    after a network failure (`NETWORK_RETRY_DELAYS` 2/5/15/30 min, then 60;
+    `network_retry_seconds` in the status). Live cause on the laptop on 29.11.
+    unknown (old client said only `transport_error`, the next check was green).
+  - Update history: new `update_history.py`
+    (`updates/update_history.json`, 200 entries, repeats within 6 h merged);
+    `UpdateManager` records `install_started` (github/forgejo) and on every
+    start `reconcile_start` (manual marker, pending install, `unknown`,
+    `install_failed` with cause code, never raw updater text);
+    `PeerUpdateController`/`PeerUpdateMonitor(history=...)` record offer,
+    decline (reason), transfer, install start/fail and, on the sender, offered,
+    peer declined/transferred/installed/failed. Status: `last_installed`,
+    `history` (40), shown in Software Update and in "Update state of the other
+    PCs" (`last_installed`). WebGUI tests written, not run here.
+  - New program file `update_history.py` in installer `RequiredProgramFiles`,
+    `build_release.ps1`, `test_release_packaging.ps1`; release tests
+    `test_update_history`, `test_install_stop`.
+  - Smoke red in round 1, two causes fixed: (a) clipboard stream_v2: a
+    `resume_request` still in flight from the sender after a cancel reached
+    the receiver once the cancelled session was purged there, and
+    `_on_stream_v2_offer` opened a fresh stage nobody fed; it held the peer's
+    next transfer until the preflight timeout (reproduced here,
+    `test_cancellation_storm` iteration 18). The receiver now remembers
+    cancelled transfers 10 min after the drop (`_stream_v2_cancelled`, at most
+    512) and answers `transfer_terminal`, as it already did while the record
+    existed. The storm test also holds each stage at 2 MiB until its cancel is
+    out, instead of polling a ~0.1 s window. (b) `test_peer_hand_entered`
+    kept a reference to `istate.config` that `_learn_peer_device` replaces
+    with an updated copy; it now reads the current config (test only, the
+    copy-on-write in the app is right).
+  - Smoke red in round 2 after merging main: `test_tray_remote_preview`
+    `test_edge_switch_then_return_ends_in_idle` (reproduced here every run).
+    `_handle_edge_return` called `deactivate_forward("edge-return")` before
+    `_clear_edge_session()`; `deactivate_forward` publishes the status, so the
+    WebGUI got idle preview next to a still active edge session. The session
+    is now cleared first (`deactivate_forward` does not read it for
+    `edge-return`). Both round-1 reds pass on the merged main.
+- Previous: `0.7.9-dev.4` (`v0.7.8` is published, LAPTOP-K85O4NIN
   runs it since 29.11. 11:55; main goes on towards `v0.7.9`, raised with
   `scripts/bump_dev_version.py`). Task
   `flowshift-kante-zurueck-bei-ungleicher-anordnung` (Viktor 30.11. 06:23,
@@ -235,7 +305,7 @@
     reasons, control offer), `test_preview_capture` (scaling grabber, GDI
     fallback). Open: `MANUAL_TEST_CHECKLIST.md` "Input first under preview
     load; real adapter before VPN" on both PCs.
-- Previous: `0.7.8-dev.5` (`0.7.8-dev.4` belongs to the parallel task
+- Earlier: `0.7.8-dev.5` (`0.7.8-dev.4` belongs to the parallel task
   `flowshift-stable-update-alte-usb-fassung`, `0.7.8-dev.2` to
   `flowshift-verbindung-gleicher-netzweg`). Task `flowshift-update-anderer-pc-von-hier` (Viktor
   28.11. 18:00/18:43: BOOK-Viktor `0.7.8-dev.1` offered three times to

@@ -46,7 +46,11 @@ param(
     [switch]$SkipPythonInstall,
     [switch]$NonInteractive,
     [switch]$Interactive,
-    [switch]$FlowUpdate
+    [switch]$FlowUpdate,
+    # Who started this run, for the update history of the installed FlowShift
+    # (Settings > Software Update: "Last installed ... by hand"): Setup.exe
+    # passes 'setup'; a USB package is recognised by its offline folder.
+    [ValidateSet('script', 'setup')][string]$InstalledBy = 'script'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -104,7 +108,7 @@ $RequiredProgramFiles = @(
     'src\python\overlay_geometry.py', 'src\python\overlay_native_wheel.py', 'src\python\wheel_gesture.py',
     'src\python\action_handlers.py', 'src\python\input_trigger.py', 'src\python\remote_preview.py',
     'src\python\peer_update.py', 'src\python\peer_discovery.py', 'src\python\peer_reach.py',
-    'src\python\peer_route.py', 'src\python\firewall_rules.py', 'src\python\update_diagnosis.py',
+    'src\python\peer_route.py', 'src\python\firewall_rules.py', 'src\python\update_diagnosis.py', 'src\python\update_history.py',
     'src\python\preview_capture.py', 'src\python\preview_stream.py', 'src\python\preview_window.py',
     'src\python\link_sender.py', 'src\python\screen_grab.py', 'src\python\edge_handover.py',
     'src\python\runtime_singleton.py', 'src\python\flowshift.ico'
@@ -798,14 +802,33 @@ function Stop-ProcessesInInstallDir {
 }
 function Move-InstallDirAside {
     # Manual run: the previous installation becomes FlowShift.previous. A busy
-    # folder ("access denied") is retried after stopping what still runs in it.
+    # folder ("access denied") is retried for up to $FolderReleaseTimeoutSec s;
+    # every failed try names in install.log which processes hold its files
+    # (Windows Restart Manager) and stops those that belong to FlowShift
+    # (program folder, overlay, WebView2). Others are named in the error.
+    $deadline = (Get-Date).AddSeconds($FolderReleaseTimeoutSec)
     for ($attempt = 1; ; $attempt++) {
         try {
             [System.IO.Directory]::Move($InstallDir, $PreviousDir)
+            if ($attempt -gt 1) { Log "program folder released after $attempt attempts" 'OK' }
             return
         } catch {
-            if ($attempt -ge 5) { throw }
-            Log "moving the program folder aside failed (attempt $attempt of 5): $($_.Exception.Message)" 'WARN'
+            $reason = $_.Exception.Message
+            $lockers = @(Get-InstallDirLockers)
+            $held = @($lockers | ForEach-Object { "PID $($_.Pid) $($_.Name)" }) -join ', '
+            if (-not $held) { $held = 'no process found (a window or virus scanner may have it open)' }
+            Log "moving the program folder aside failed (attempt $attempt): $reason; files held by: $held" 'WARN'
+            if ((Get-Date) -ge $deadline) {
+                throw "$reason; still held by: $held"
+            }
+            $state = Get-FlowShiftRunState
+            $flowShiftIds = @($state.Processes | ForEach-Object { [int]$_.Pid })
+            Stop-FlowShiftProcessSet -Set @($state.Processes)
+            Stop-FlowShiftProcessSet -Set @($lockers | Where-Object {
+                $flowShiftIds -notcontains [int]$_.Pid -and (
+                    [string]$_.Exe -like "$(([string]$InstallDir).TrimEnd('\'))\*" -or
+                    ([string]$_.Name -ieq 'msedgewebview2.exe' -and [string]$_.CommandLine -match '(?i)flowshift'))
+            })
             Stop-ProcessesInInstallDir
             Start-Sleep -Seconds 1
         }
@@ -865,6 +888,11 @@ function Get-FailureStateNote {
 function Fail {
     param([string]$Message)
     Log $Message 'ERROR'
+    if (Get-Command Get-FlowShiftRunState -ErrorAction SilentlyContinue) {
+        # What still ran at the failure (install.log; Viktor 30.11.: four runs
+        # were needed and nobody could see why).
+        try { Write-FlowShiftRunState -State (Get-FlowShiftRunState) -When 'at the failure' } catch { }
+    }
     $stateNote = Get-FailureStateNote
     if (Test-Path -LiteralPath $StagingDir) {
         Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -924,6 +952,25 @@ if ($null -ne $script:InstallLock) {
     Log 'install lock taken: no update or other installation can start until this run has finished' 'OK'
 }
 
+# --- Stopping a running FlowShift --------------------------------------------
+# Viktor 30.11.: LAPTOP-K85O4NIN (0.7.1-dev.6 from a USB package) needed four
+# runs of this installer to get 0.7.8. The old check counted every TCP entry on
+# the FlowShift ports, also the TIME_WAIT entries that Windows keeps for about
+# two minutes after FlowShift closed its links to the other PC (owner PID 0,
+# "not under Program Files\FlowShift"), and gave up after 20 s. The failed run
+# then started the old FlowShift again, which linked to the other PC again, so
+# the next run found the same. Now only sockets that a living process holds
+# count; the autostart task is stopped before its processes (no restart by the
+# task scheduler); every FlowShift process is stopped together with its child
+# processes (overlay host, WebView2, pip); the run waits with one time limit
+# and names in install.log and in the error what still runs.
+$StopTimeoutSec = 60
+$GracefulStopSec = 15
+$FolderReleaseTimeoutSec = 30
+$FlowShiftScriptPattern = '(?i)(?:^|[\\/"\s])(?:tray|service|overlay_host)\.py(?:["\s]|$)'
+# Installer and updater processes are never stopped by this run.
+$InstallerCommandPattern = '(?i)install_flowshift\.ps1|update_flowshift\.ps1|uninstall_flowshift\.ps1|FlowShift-Setup'
+
 function Invoke-FlowShiftShutdown {
     try {
         $sock = New-Object System.Net.Sockets.TcpClient
@@ -943,143 +990,316 @@ function Invoke-FlowShiftShutdown {
     return $false
 }
 
-function Wait-FlowShiftPortsClosed {
-    param([int[]]$Ports = @(45782, 45781), [int]$TimeoutSec = 10)
-    $deadline = (Get-Date).AddSeconds($TimeoutSec)
-    while ((Get-Date) -lt $deadline) {
+function Get-WebGuiPort {
+    $port = 5000
+    try {
+        $portConfig = Join-Path $WebGuiDir 'config.json'
+        if (Test-Path -LiteralPath $portConfig -PathType Leaf) {
+            $value = [int]((Get-Content -LiteralPath $portConfig -Raw | ConvertFrom-Json).port)
+            if ($value -gt 0 -and $value -lt 65536) { $port = $value }
+        }
+    } catch { }
+    return $port
+}
+
+function Get-FlowShiftPortUsers {
+    # Sockets on the FlowShift ports that a living process holds. TIME_WAIT and
+    # other leftovers (owner 0 = System Idle Process, 4 = System) do not stop a
+    # new FlowShift from starting; they are only counted for install.log.
+    param([int[]]$Ports)
+    $users = @()
+    $leftovers = 0
+    foreach ($port in $Ports) {
         try {
-            $open = @()
-            foreach ($port in $Ports) {
-                $open += Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue
+            foreach ($entry in @(Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue)) {
+                $state = [string]$entry.State
+                $owner = [int]$entry.OwningProcess
+                if ($owner -le 4 -or $state -in @('TimeWait', 'Closed', 'DeleteTCB')) { $leftovers++; continue }
+                $users += [pscustomobject]@{ Port = $port; Protocol = 'TCP'; State = $state; Pid = $owner }
             }
-            if (-not $open) { return $true }
-        } catch {
-            return $true
+            foreach ($entry in @(Get-NetUDPEndpoint -LocalPort $port -ErrorAction SilentlyContinue)) {
+                $owner = [int]$entry.OwningProcess
+                if ($owner -le 4) { continue }
+                $users += [pscustomobject]@{ Port = $port; Protocol = 'UDP'; State = 'Bound'; Pid = $owner }
+            }
+        } catch { }
+    }
+    return [pscustomobject]@{ Users = @($users); Leftovers = $leftovers }
+}
+
+function Get-AllProcesses {
+    try {
+        return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
+    } catch {
+        Log "could not list the running processes: $($_.Exception.Message)" 'WARN'
+        return @()
+    }
+}
+
+function Get-OwnAncestorIds {
+    # This run and the processes that started it (Setup.exe, update runner):
+    # never stopped, even when they were started by FlowShift.
+    param([object[]]$Processes)
+    $byId = @{}
+    foreach ($process in $Processes) { $byId[[int]$process.ProcessId] = $process }
+    $ids = @{}
+    $current = [int]$PID
+    for ($depth = 0; $depth -lt 32 -and $current -gt 4 -and -not $ids.ContainsKey($current); $depth++) {
+        $ids[$current] = $true
+        if (-not $byId.ContainsKey($current)) { break }
+        $current = [int]$byId[$current].ParentProcessId
+    }
+    return $ids
+}
+
+function Get-FlowShiftProcessSet {
+    # Every FlowShift process of this PC: what runs from the program folder or
+    # runs tray.py / service.py / overlay_host.py of a FlowShift (also from an
+    # unpacked USB folder, and the base Python behind the venv launcher), any
+    # process that holds a FlowShift port and runs such a script, and all child
+    # processes of those (msedgewebview2.exe of the overlay, pip, python).
+    param([object[]]$Processes, [int[]]$PortPids = @())
+    $rootPattern = '(?i)' + [regex]::Escape(([string]$InstallDir).TrimEnd('\')) + '(?=[\\/"\s]|$)'
+    $own = Get-OwnAncestorIds -Processes $Processes
+    $byParent = @{}
+    foreach ($process in $Processes) {
+        $parent = [int]$process.ParentProcessId
+        if (-not $byParent.ContainsKey($parent)) { $byParent[$parent] = New-Object System.Collections.ArrayList }
+        [void]$byParent[$parent].Add($process)
+    }
+    $selected = [ordered]@{}
+    foreach ($process in $Processes) {
+        $id = [int]$process.ProcessId
+        if ($id -le 4 -or $own.ContainsKey($id)) { continue }
+        $exe = [string]$process.ExecutablePath
+        $cmd = [string]$process.CommandLine
+        if ($cmd -match $InstallerCommandPattern) { continue }
+        $why = $null
+        if ($exe -match $rootPattern -or $cmd -match $rootPattern) {
+            $why = 'runs from the program folder'
+        } elseif ($cmd -match $FlowShiftScriptPattern -and ($cmd -match '(?i)flowshift' -or $PortPids -contains $id)) {
+            $why = 'FlowShift started from another folder'
         }
-        Start-Sleep -Milliseconds 250
-    }
-    return $false
-}
-
-function Get-ProcessCommandLine {
-    param([int]$ProcessId)
-    try {
-        $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
-        return [string]($proc.CommandLine)
-    } catch {
-        return ''
-    }
-}
-
-function Get-ProcessExecutablePath {
-    param([int]$ProcessId)
-    try {
-        $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
-        return [string]($proc.ExecutablePath)
-    } catch {
-        return ''
-    }
-}
-
-function Test-FlowShiftProcess {
-    param([int]$ProcessId, [string]$RootDir)
-    $root = ([string]$RootDir).TrimEnd('\')
-    $cmd = (Get-ProcessCommandLine -ProcessId $ProcessId)
-    $exe = (Get-ProcessExecutablePath -ProcessId $ProcessId)
-    foreach ($candidate in @($cmd, $exe)) {
-        if ($candidate) {
-            $norm = [string]$candidate
-            if ($norm -match [regex]::Escape($root)) { return $true }
+        if ($why) {
+            $selected[[string]$id] = [pscustomobject]@{
+                Pid = $id; Parent = [int]$process.ParentProcessId; Name = [string]$process.Name
+                Exe = $exe; CommandLine = $cmd; Why = $why
+            }
         }
     }
-    return $false
-}
-
-function Test-FlowShiftCommandLine {
-    param([string]$CmdLine)
-    return ([string]$CmdLine -match 'FlowShift|tray\.py|service\.py')
-}
-
-function Stop-FlowShiftOwnedOverlayHosts {
-    $rootPrefix = ([string]$InstallDir).TrimEnd('\') + '\'
-    $overlayProcesses = @()
-    try {
-        $overlayProcesses = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Where-Object {
-            [string]$_.CommandLine -match '(?i)(?:^|[\\/"\s])overlay_host\.py(?:["\s]|$)'
-        })
-    } catch {
-        Log "could not enumerate overlay_host.py processes: $($_.Exception.Message)" 'WARN'
-        return
+    $queue = New-Object System.Collections.Queue
+    foreach ($key in @($selected.Keys)) { $queue.Enqueue([int]$key) }
+    for ($guard = 0; $queue.Count -gt 0 -and $guard -lt 4096; $guard++) {
+        $parentId = [int]$queue.Dequeue()
+        if (-not $byParent.ContainsKey($parentId)) { continue }
+        foreach ($child in $byParent[$parentId]) {
+            $childId = [int]$child.ProcessId
+            if ($childId -le 4 -or $own.ContainsKey($childId) -or $selected.Contains([string]$childId)) { continue }
+            $selected[[string]$childId] = [pscustomobject]@{
+                Pid = $childId; Parent = $parentId; Name = [string]$child.Name
+                Exe = [string]$child.ExecutablePath; CommandLine = [string]$child.CommandLine
+                Why = "child process of PID $parentId"
+            }
+            $queue.Enqueue($childId)
+        }
     }
-    foreach ($process in $overlayProcesses) {
-        $commandLine = [string]$process.CommandLine
-        $executable = [string]$process.ExecutablePath
-        $owned = $executable.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase) -or
-            ($commandLine -match ([regex]::Escape($rootPrefix) + '[^"\r\n]*overlay_host\.py(?:["\s]|$)'))
-        if (-not $owned) { continue }
+    return @($selected.Values)
+}
+
+function Format-FlowShiftProcess {
+    param([object]$Process)
+    $line = [string]$Process.CommandLine
+    if (-not $line) { $line = [string]$Process.Exe }
+    if ($line.Length -gt 240) { $line = $line.Substring(0, 240) + '...' }
+    return ('PID {0} {1} ({2}): {3}' -f $Process.Pid, $Process.Name, $Process.Why, $line)
+}
+
+function Get-FlowShiftRunState {
+    # One snapshot for install.log and for the decisions below.
+    $ports = @(@(45781, 45782, (Get-WebGuiPort)) | Sort-Object -Unique)
+    $processes = Get-AllProcesses
+    $portInfo = Get-FlowShiftPortUsers -Ports $ports
+    $set = @(Get-FlowShiftProcessSet -Processes $processes -PortPids @($portInfo.Users | ForEach-Object { [int]$_.Pid }))
+    $setIds = @($set | ForEach-Object { [int]$_.Pid })
+    $names = @{}
+    foreach ($process in $processes) { $names[[int]$process.ProcessId] = [string]$process.Name }
+    $foreign = @($portInfo.Users | Where-Object { $setIds -notcontains [int]$_.Pid } | ForEach-Object {
+        [pscustomobject]@{ Port = $_.Port; Protocol = $_.Protocol; State = $_.State; Pid = $_.Pid; Name = $names[[int]$_.Pid] }
+    })
+    return [pscustomobject]@{
+        Ports = $ports; Processes = $set; PortUsers = @($portInfo.Users); Foreign = $foreign
+        Leftovers = $portInfo.Leftovers
+    }
+}
+
+function Write-FlowShiftRunState {
+    param([object]$State, [string]$When)
+    $task = 'not registered'
+    try {
+        $scheduled = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+        $task = [string]$scheduled.State
+    } catch { }
+    Log ("{0}: autostart task '{1}' {2}; {3} FlowShift process(es); sockets held on ports {4}: {5}; TIME_WAIT/closed leftovers (harmless): {6}" -f
+        $When, $TaskName, $task, $State.Processes.Count, ($State.Ports -join '/'),
+        (@($State.PortUsers | ForEach-Object { "$($_.Protocol) $($_.Port) $($_.State) PID $($_.Pid)" }) -join ', '),
+        $State.Leftovers) 'INFO'
+    foreach ($process in $State.Processes) { Log ("  {0}" -f (Format-FlowShiftProcess $process)) 'INFO' }
+    foreach ($user in $State.Foreign) {
+        Log ("  port {0}/{1} is held by PID {2} {3}, which is not FlowShift" -f $user.Port, $user.Protocol, $user.Pid, $user.Name) 'WARN'
+    }
+}
+
+function Stop-FlowShiftProcessSet {
+    param([object[]]$Set)
+    # Children first, so a parent does not start them again meanwhile.
+    foreach ($process in @($Set | Sort-Object { if ($_.Why -like 'child*') { 0 } else { 1 } })) {
         try {
-            Stop-Process -Id ([int]$process.ProcessId) -Force -ErrorAction Stop
-            Log "stopped leftover overlay host PID $($process.ProcessId)" 'OK'
+            Stop-Process -Id ([int]$process.Pid) -Force -ErrorAction Stop
+            $script:RuntimeStopped = $true
+            Log ("stopped {0}" -f (Format-FlowShiftProcess $process)) 'OK'
         } catch {
-            Log "could not stop overlay host PID $($process.ProcessId): $($_.Exception.Message)" 'WARN'
+            if (Get-Process -Id ([int]$process.Pid) -ErrorAction SilentlyContinue) {
+                Log ("could not stop PID {0} {1}: {2}" -f $process.Pid, $process.Name, $_.Exception.Message) 'WARN'
+            }
         }
     }
+}
+
+function Test-BlockingForeignPort {
+    # A program that is not FlowShift on 45781/45782 stops the new FlowShift
+    # from working; on the WebGUI port it only gets a warning.
+    param([object]$State)
+    return @($State.Foreign | Where-Object { @(45781, 45782) -contains [int]$_.Port }).Count -gt 0
 }
 
 function Stop-RunningFlowShift {
     # An installation over a running FlowShift is an upgrade: stop it here and
-    # start it again at the end. Only processes running from $InstallDir are
-    # stopped; anything else (for example a developer checkout) is left alone.
+    # start it again at the end. One run is enough; running the installer again
+    # is safe (nothing runs any more, or the same steps run again).
+    $state = Get-FlowShiftRunState
+    Write-FlowShiftRunState -State $state -When 'before stopping'
+    if ($state.Processes.Count -eq 0 -and $state.PortUsers.Count -eq 0) {
+        try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch { }
+        Log 'no FlowShift is running' 'OK'
+        return
+    }
     if (Invoke-FlowShiftShutdown) {
         $script:RuntimeStopped = $true
         Log 'running FlowShift asked to shut down via the control socket' 'OK'
     } else {
-        Log 'control socket not reachable; FlowShift was not running or does not answer' 'INFO'
+        Log 'control socket not reachable; FlowShift does not answer (it is stopped below)' 'WARN'
     }
-    if (Wait-FlowShiftPortsClosed -TimeoutSec 15) {
-        Log 'control/peer ports are free' 'OK'
-    } else {
-        Log 'ports still in use after the shutdown request; checking owning processes' 'WARN'
-        $pids = @()
-        foreach ($port in @(45782, 45781, 5000)) {
-            try {
-                $pids += Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue |
-                    Select-Object -ExpandProperty OwningProcess -Unique
-            } catch { }
-        }
-        $pids = $pids | Where-Object { $_ } | Sort-Object -Unique
-        $owned = @()
-        foreach ($processId in $pids) {
-            $cmd = Get-ProcessCommandLine -ProcessId ([int]$processId)
-            $exe = Get-ProcessExecutablePath -ProcessId ([int]$processId)
-            if (Test-FlowShiftProcess -ProcessId ([int]$processId) -RootDir $InstallDir) {
-                $owned += [pscustomobject]@{ Pid = [int]$processId; CmdLine = $cmd; Exe = $exe }
-            } else {
-                Log ("leaving PID {0} alone (not under {1}): {2} {3}" -f $processId, $InstallDir, $exe, $cmd) 'WARN'
+    # The task scheduler does not start a task again that was stopped (it would
+    # after a process of a running task was killed: RestartCount 3).
+    try {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        Log "autostart task '$TaskName' stopped" 'OK'
+    } catch { }
+    $graceUntil = (Get-Date).AddSeconds($GracefulStopSec)
+    $deadline = (Get-Date).AddSeconds($StopTimeoutSec)
+    $asked = $false
+    while ($true) {
+        $state = Get-FlowShiftRunState
+        if ($state.Processes.Count -eq 0 -and -not (Test-BlockingForeignPort $state)) {
+            foreach ($user in $state.Foreign) {
+                Log ("WebGUI port {0} is held by PID {1} {2}; the FlowShift WebGUI cannot open until it is closed" -f
+                    $user.Port, $user.Pid, $user.Name) 'WARN'
             }
+            $script:RuntimeStopped = $true
+            Log ("FlowShift stopped: no FlowShift process left, ports {0} free{1}" -f ($state.Ports -join '/'),
+                $(if ($state.Leftovers) { " ($($state.Leftovers) TIME_WAIT/closed leftovers of the old links, harmless)" } else { '' })) 'OK'
+            return
         }
-        if ($owned.Count -gt 0) {
-            $stop = $true
-            if ($Ask) {
-                $owned | ForEach-Object { Write-Host ("  PID {0}: {1}" -f $_.Pid, $_.CmdLine) -ForegroundColor Yellow }
-                $stop = ((Read-Host 'Stop these FlowShift processes now? [Y/n]') -notmatch '^[nN]')
-            }
-            if (-not $stop) { Fail 'FlowShift is still running and was not stopped; close it from the tray and run the installer again' }
-            foreach ($m in $owned) {
-                try {
-                    Stop-Process -Id $m.Pid -Force -ErrorAction Stop
-                    $script:RuntimeStopped = $true
-                    Log "stopped FlowShift PID $($m.Pid) for the upgrade" 'OK'
-                } catch {
-                    Log "could not stop PID $($m.Pid): $($_.Exception.Message)" 'WARN'
+        if ((Get-Date) -ge $deadline) { break }
+        if ($state.Processes.Count -gt 0 -and (Get-Date) -ge $graceUntil) {
+            if ($Ask -and -not $asked) {
+                $state.Processes | ForEach-Object { Write-Host ("  {0}" -f (Format-FlowShiftProcess $_)) -ForegroundColor Yellow }
+                if ((Read-Host 'Stop these FlowShift processes now? [Y/n]') -match '^[nN]') {
+                    Fail 'FlowShift is still running and was not stopped; close it from the tray and run the installer again'
                 }
+                $asked = $true
             }
+            Stop-FlowShiftProcessSet -Set $state.Processes
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-FlowShiftRunState -State $state -When "still running after $StopTimeoutSec s"
+    $still = @($state.Processes | ForEach-Object { "PID $($_.Pid) $($_.Name)" }) +
+        @($state.Foreign | Where-Object { @(45781, 45782) -contains [int]$_.Port } |
+            ForEach-Object { "port $($_.Port) held by PID $($_.Pid) $($_.Name) (not FlowShift)" })
+    Fail ("FlowShift could not be stopped within $StopTimeoutSec s; still running: " + ($still -join '; ') +
+        '. Nothing was changed. Close that program (or restart the PC) and run the installer again; install.log lists every process.')
+}
+
+# Which processes hold files of the program folder open (Windows Restart
+# Manager, the same list the Windows "file in use" dialog shows). Only for the
+# log and to stop FlowShift leftovers; other programs are named, not stopped.
+$script:RestartManagerReady = $null
+function Get-InstallDirLockers {
+    if ($null -eq $script:RestartManagerReady) {
+        try {
+            Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class FlowShiftRestartManager {
+    [StructLayout(LayoutKind.Sequential)]
+    struct RM_UNIQUE_PROCESS { public int dwProcessId; public System.Runtime.InteropServices.ComTypes.FILETIME ProcessStartTime; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct RM_PROCESS_INFO {
+        public RM_UNIQUE_PROCESS Process;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string strAppName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string strServiceShortName;
+        public int ApplicationType; public uint AppStatus; public uint TSSessionId;
+        [MarshalAs(UnmanagedType.Bool)] public bool bRestartable;
+    }
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmStartSession(out uint handle, int flags, string key);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmEndSession(uint handle);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmRegisterResources(uint handle, uint files, string[] names, uint apps, RM_UNIQUE_PROCESS[] rgApps, uint services, string[] serviceNames);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmGetList(uint handle, out uint needed, ref uint count, [In, Out] RM_PROCESS_INFO[] info, ref uint reasons);
+    public static int[] Lockers(string[] files) {
+        uint handle;
+        if (files.Length == 0 || RmStartSession(out handle, 0, Guid.NewGuid().ToString()) != 0) return new int[0];
+        try {
+            if (RmRegisterResources(handle, (uint)files.Length, files, 0, null, 0, null) != 0) return new int[0];
+            uint needed = 0, count = 0, reasons = 0;
+            if (RmGetList(handle, out needed, ref count, null, ref reasons) != 234 || needed == 0) return new int[0];
+            RM_PROCESS_INFO[] info = new RM_PROCESS_INFO[needed];
+            count = needed;
+            if (RmGetList(handle, out needed, ref count, info, ref reasons) != 0) return new int[0];
+            List<int> ids = new List<int>();
+            for (int i = 0; i < count; i++) ids.Add(info[i].Process.dwProcessId);
+            return ids.ToArray();
+        } finally { RmEndSession(handle); }
+    }
+}
+'@
+            $script:RestartManagerReady = $true
+        } catch {
+            Log "Windows Restart Manager not available for the lock check: $($_.Exception.Message)" 'WARN'
+            $script:RestartManagerReady = $false
         }
     }
-    try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch { }
-    Stop-FlowShiftOwnedOverlayHosts
-    if (-not (Wait-FlowShiftPortsClosed -TimeoutSec 5)) {
-        Fail 'FlowShift ports 45781/45782 are still used by another program. Quit FlowShift (tray icon > Exit) or any FlowShift started from a different folder, then run the installer again.'
+    if (-not $script:RestartManagerReady) { return @() }
+    try {
+        $files = @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File -Force -ErrorAction SilentlyContinue |
+            Select-Object -First 4000 | ForEach-Object { $_.FullName })
+        $lockers = @()
+        foreach ($id in @([FlowShiftRestartManager]::Lockers([string[]]$files) | Sort-Object -Unique)) {
+            $process = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue
+            $lockers += [pscustomobject]@{
+                Pid = [int]$id; Name = [string]$process.Name; Exe = [string]$process.ExecutablePath
+                CommandLine = [string]$process.CommandLine; Why = 'holds files of the program folder open'
+            }
+        }
+        return $lockers
+    } catch {
+        Log "lock check failed: $($_.Exception.Message)" 'WARN'
+        return @()
     }
 }
 
@@ -1816,6 +2036,8 @@ try {
                 version = $ProductVersion
                 newer_known = $script:NewerVersion
                 finished_at = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+                installed_by = $(if ($script:UsbPackage) { 'usb' } else { $InstalledBy })
+                previous_version = $script:PreviousVersion
             }
             New-Item -ItemType Directory -Force -Path $UpdatesDir | Out-Null
             [System.IO.File]::WriteAllText($ManualInstallMarker, ($marker | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))

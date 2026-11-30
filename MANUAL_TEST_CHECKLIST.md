@@ -821,6 +821,49 @@ paths of the copying device.
       saves the ZIP; installed offline on a clean PC, FlowShift and the overlay
       start.
 
+## Install over a running FlowShift; update history; GitHub check errors (`0.7.9-dev.5`)
+
+Viktor 30.11.: LAPTOP-K85O4NIN (USB install `0.7.1-dev.6`) needed four runs
+of the install script for `0.7.8`; it was unclear whether the connection had
+installed something too; its Stable check said only "The connection to GitHub
+failed".
+
+- [ ] Install over the running version once: with FlowShift running and
+      connected to the other PC, double-click `install_flowshift.bat` (or run
+      `FlowShift-Setup.exe`). One run is enough: `install.log` shows
+      `before stopping: autostart task 'FlowShift' Running; N FlowShift
+      process(es) ...` with each PID (tray, overlay host, `msedgewebview2.exe`
+      children), `autostart task 'FlowShift' stopped`, then `FlowShift stopped:
+      no FlowShift process left, ports 45781/45782/5000 free (... TIME_WAIT/closed
+      leftovers of the old links, harmless)` and `installation complete`.
+      Run it a second time right away: also one run, nothing breaks.
+- [ ] If a run still fails: the error names what still runs (`still running:
+      PID ... `), `install.log` has `still running after 60 s` / `at the
+      failure` with every process, and `moving the program folder aside failed
+      (attempt N): ...; files held by: PID ... name`. Send that part of
+      `install.log`.
+- [ ] Software Update on both PCs: "Last installed" shows version, time and
+      source (`by hand (install_flowshift.bat of a USB package)`,
+      `by hand (FlowShift-Setup.exe started by hand)`, `GitHub (Stable)`,
+      `the other PC BOOK-Viktor`); "Update history" lists each step. After an
+      update over the connection the receiving PC shows `offered`, `received
+      and checked`, `Installation ... started`, `Installed ... from the other PC
+      <name>`; the sending PC shows `Offered`, `received FlowShift ... from this
+      PC`, `runs FlowShift ... now` (or `did not take ...` with the reason).
+      BOOK-Viktor's box "Update state of the other PCs" shows "Last installed
+      there: ...".
+- [ ] Stable check, download and install over GitHub on the laptop at the next
+      publication: Check -> "Found X", Download -> "Downloaded and verified",
+      Install -> FlowShift restarts with X; history: `Installed X ... from
+      GitHub (Stable)`. If a step fails, the red box names the kind (DNS,
+      DNS filter/Pi-hole, TLS, time-out, proxy, GitHub limit with the time it is
+      free again) and the address (`api.github.com`, `github.com`,
+      `release-assets.githubusercontent.com`), and "FlowShift checks again by
+      itself in about N minutes" appears (2, 5, 15, 30 min, then hourly).
+- [ ] Pi-hole off (or DNS of the laptop set to a dead address) and Check: the
+      box says the DNS server did not answer, names `api.github.com` and the
+      Pi-hole; Pi-hole on again: the automatic re-check is green without a click.
+
 ## Same way for search and connection (`0.7.8-dev.2`)
 
 BOOK-Viktor (both `0.7.8-dev.2` or newer) and the laptop, paired. At home

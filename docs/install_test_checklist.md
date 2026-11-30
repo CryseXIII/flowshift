@@ -203,6 +203,24 @@ installation) and section **I** (clean uninstall) as checks.
       clipboard overlay (Ctrl+Win+V) open.
 - [ ] Apps & Features shows a single `FlowShift` entry (the old separate
       `FlowShift Web GUI` entry is gone).
+- [ ] One run is enough also while FlowShift is linked to another PC
+      (`0.7.9-dev.5`, Viktor 30.11.: four runs were needed over `0.7.1-dev.6`).
+      `install.log`: `before stopping: ...` lists the autostart task state and
+      every FlowShift process (tray, `overlay_host.py`, `msedgewebview2.exe` as
+      `child process of PID ...`), then `autostart task 'FlowShift' stopped`
+      and `FlowShift stopped: ... ports 45781/45782/5000 free` (TIME_WAIT
+      entries of the old links are counted as harmless leftovers, they no
+      longer stop the run). A FlowShift started straight from an unpacked USB
+      folder is stopped as well (`FlowShift started from another folder`).
+- [ ] Run the installer again right after: same result, nothing breaks.
+- [ ] Hold a file of `%ProgramFiles%\FlowShift` open in another program
+      (e.g. `VERSION` in an editor that locks it): the run retries for up to
+      30 s, `install.log` names the program (`files held by: PID ... name`),
+      and the error says `still held by: ...`; the previous version keeps
+      running.
+- [ ] Setup.exe started by hand: Software Update > "Last installed" says
+      `by hand (FlowShift-Setup.exe started by hand)`; `install_flowshift.bat`
+      of a USB package says `by hand (install_flowshift.bat of a USB package)`.
 
 ## J3. Python search after the WebGUI build (upgrade, Python present)
 
