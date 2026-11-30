@@ -59,6 +59,33 @@ EXTENDED_KEY_VKS = {
 }
 
 
+# SendInput flags per wire mouse button (0 left, 1 right, 2 middle, 3 X1, 4 X2).
+_MOUSE_BUTTON_FLAGS = {
+    0: (0x0002, 0x0004),   # MOUSEEVENTF_LEFTDOWN / LEFTUP
+    1: (0x0008, 0x0010),   # RIGHTDOWN / RIGHTUP
+    2: (0x0020, 0x0040),   # MIDDLEDOWN / MIDDLEUP
+    3: (0x0080, 0x0100),   # XDOWN / XUP, mouseData XBUTTON1
+    4: (0x0080, 0x0100),   # XDOWN / XUP, mouseData XBUTTON2
+}
+
+
+def mouse_button_input(kind, button):
+    """``(dwFlags, mouseData)`` for an injected ``mousedown``/``mouseup``, else None.
+
+    The button comes from the other PC: anything but 0..4 is refused."""
+    if kind not in ("mousedown", "mouseup") or isinstance(button, bool):
+        return None
+    try:
+        button = int(button)
+    except (TypeError, ValueError):
+        return None
+    flags = _MOUSE_BUTTON_FLAGS.get(button)
+    if flags is None:
+        return None
+    data = button - 2 if button >= 3 else 0
+    return (flags[0] if kind == "mousedown" else flags[1]), data
+
+
 def is_extended_key(vk):
     """True if this virtual-key must carry KEYEVENTF_EXTENDEDKEY when injected."""
     try:
@@ -850,6 +877,8 @@ _EDGE_REJECT_HINTS = {
     "set_cursor_failed": "it could not place the mouse pointer",
     "invalid_edge": "the edge assignment is invalid",
     "timeout": "it did not answer within 3 seconds",
+    "controlled_by_you": "it was controlling this PC itself, so its mouse went back there "
+                         "instead (nobody moved this PC's own mouse)",
 }
 
 

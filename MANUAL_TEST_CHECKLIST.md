@@ -560,6 +560,55 @@ North; auf B liegt A auf South. Beide PCs mit `0.7.4-dev.1` oder neuer.
       Ctrl+Alt+0: der Zeiger bleibt, wo er war. WebGUI `npm test`
       (`DisplayConfig.test.jsx`) und `npm run build`.
 
+### Test 9: Kante zurueck bei ungleicher Anordnung, Strg und Touchpad (`0.7.9-dev.2`)
+Aufbau wie bei Viktor am 30.11.: BOOK-Viktor hat LAPTOP-K85O4NIN unter Display
+Layout auf North, auf dem Laptop steht BOOK-Viktor auf East (nicht
+gespiegelt). Beide PCs mit `0.7.9-dev.2` oder neuer (ein Teil auch mit dem
+Laptop auf `0.7.8`, siehe unten).
+- [ ] Peers und Display Layout zeigen auf beiden PCs einen Hinweis, dass die
+      Anordnung nicht gespiegelt ist; auf BOOK-Viktor steht "Mirror
+      arrangement" (LAPTOP kaeme auf West), auf dem Laptop ebenso (BOOK-Viktor
+      kaeme auf South). Noch NICHT klicken.
+- [ ] Mit BOOK-Viktor ueber die Nordkante zum Laptop, dort die Maus an die
+      Ostkante: die Maus steht sofort auf BOOK-Viktor am Westrand auf gleicher
+      Hoehe, Klicks und Tasten wirken dort sofort, Vorschau zu. Event Log von
+      BOOK-Viktor: `edge home: the mouse left LAPTOP-K85O4NIN over its east
+      edge ...`; im Log beider PCs nie gleichzeitig `forwarding activated` auf
+      beiden Seiten, auf dem Laptop kein `edge-watch trigger`.
+- [ ] Dasselbe nach einem Hotkey-Wechsel (Ctrl+Alt+1) statt ueber die Kante.
+- [ ] Auf dem Laptop an West-, Nord- und Suedkante fahren: nichts passiert;
+      Rueckweg ueber die Suedkante (Eintrittskante) wie bisher.
+- [ ] Jemand am Laptop bewegt dessen eigene Maus an die Ostkante, waehrend
+      BOOK-Viktor ihn steuert: im Log des Laptops zuerst `fwd_control
+      request_deactivate sent`, dann `edge_enter sent`; BOOK-Viktor wird
+      gesteuert, seine Maus haengt nicht.
+- [ ] Laptop noch auf `0.7.8`: dieselbe Fahrt an die Ostkante: BOOK-Viktor
+      kommt nach Hause (`edge home`), der Laptop meldet `edge_enter rejected:
+      controlled_by_you` und uebernimmt NICHT; Klicks wirken auf BOOK-Viktor.
+- [ ] Auf BOOK-Viktor "Mirror arrangement" klicken: LAPTOP steht auf West, der
+      Hinweis verschwindet auf beiden PCs; die Fahrt nach Westen und zurueck
+      ueber die Ostkante des Laptops funktioniert.
+- [ ] Strg beim Steuern: Strg+C / Strg+V im Editor des Laptops, Strg+Klick in
+      einer Dateiliste, rechte Strg-Taste, Strg+Pfeil. Alles wirkt auf dem
+      Laptop, nichts auf BOOK-Viktor. Nach der Rueckkehr steht die Zeile
+      `forwarding deactivated (...); hook input while forwarding: key:physical=...`
+      im Log; steht dort `key:injected=...`, kam Strg von einem Tasten-Umleger
+      und wird jetzt mit uebertragen.
+- [ ] Touchpad von BOOK-Viktor beim Steuern: Bewegen, Tippen (Klick),
+      Zwei-Finger-Tippen (Rechtsklick), Zwei-Finger-Scrollen hoch/runter und
+      seitlich. Die Zeile `hook input while forwarding` nennt `mousemove`,
+      `wheel` und `hwheel`. Fehlt `wheel` trotz Scrollen, liefert das
+      Praezisions-Touchpad das Scrollen nicht an den Hook (offener Punkt in
+      `TODO_CURRENT.md`); Drei-/Vier-Finger-Gesten bleiben Windows-Gesten auf
+      BOOK-Viktor.
+- [ ] Seitentasten der Maus (Zurueck/Vor) beim Steuern wirken im Browser des
+      Laptops, nicht auf BOOK-Viktor.
+- [ ] Wachhund: waehrend BOOK-Viktor steuert, auf dem Laptop das Netzkabel/WLAN
+      kurz trennen: spaetestens nach 2 s `control watchdog: ... back to local
+      input here` im Event Log von BOOK-Viktor, Maus und Klicks lokal.
+- [ ] WebGUI `npm test` (`ArrangementHints.test.jsx`, `DisplayConfig.test.jsx`,
+      `PeersPanel.test.jsx`) und `npm run build`.
+
 ### Log-Groesse (`0.7.2-dev.1`)
 - [ ] WebGUI eine Stunde offen lassen: `flowshift.log` bekommt keine Zeilen
       `web_api: "GET /api/status ...` oder `GET /api/hotkeys` mehr (nur

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import * as api from '../api.js'
 import ButtonIcon from './ButtonIcon.jsx'
+import ArrangementHints from './ArrangementHints.jsx'
 
 const DIRECTIONS = [
   { id: 'north', label: 'North', icon: 'fa-arrow-up' },
@@ -153,6 +154,14 @@ export default function DisplayConfig({ status, onRefresh }) {
           {warnings.join(' | ')}
         </div>
       )}
+
+      {/* The other PC's layout does not mirror this one: hint and "Mirror arrangement". */}
+      <ArrangementHints mismatches={status?.edge_switching?.arrangement_mismatches}
+        onMirrored={async (res) => {
+          if (res?.layout) setLayout(normalizeLayout(res.layout, peers))
+          setWarnings(res?.warnings || [])
+          await onRefresh()
+        }} />
 
       <div className="display-layout-row">
         <div className="settings-group">

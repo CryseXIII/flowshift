@@ -10,6 +10,18 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
+- `0.7.9-dev.2` (task `flowshift-kante-zurueck-bei-ungleicher-anordnung`):
+  the pointer a PC drives never starts a switch on the controlled PC; an edge
+  there that leads back brings the mouse home (`edge_home`, older controller:
+  `fwd_control request_deactivate`), control watchdog, arrangement hint with
+  "Mirror arrangement", Ctrl/touchpad input from remappers and driver helpers
+  forwarded, side buttons and sideways scroll. Open manual test with two PCs:
+  `MANUAL_TEST_CHECKLIST.md` "Test 9: Kante zurueck bei ungleicher
+  Anordnung, Strg und Touchpad". WebGUI test `ArrangementHints.test.jsx` and
+  `vite build` not run here. If the log line `hook input while forwarding`
+  shows no `wheel` while BOOK-Viktor scrolled with two fingers: the precision
+  touchpad does not deliver scrolling to the low-level hook; next step would
+  be Raw Input of the touchpad (HID digitizer) while forwarding.
 - Main is `0.7.9-dev.1` (task `flowshift-verbindung-bricht-mit-vorschau-ab`:
   input before clipboard before preview pictures on every link, preview parts
   dropped instead of queued, no more 1 s send limit; real adapter before VPN,

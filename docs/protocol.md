@@ -67,8 +67,11 @@ frames (4 MiB payload bound per frame, see the clipboard section below).
     "requires_evdev": false,
     "clipboard_stream_v2": true,
     "remote_preview": false,
-    "remote_preview_stream": false
-  }
+    "remote_preview_stream": false,
+    "edge_home": true,
+    "input_extra_buttons": true
+  },
+  "display_edges": { "north": "98194f67" }
 }
 ```
 
@@ -94,6 +97,14 @@ Fields:
   Pillow); a peer with `remote_preview` but without it is older and cannot.
 - `screen`: carries **both** `x/y` (canonical) and `left/top` (kept for the
   existing mouse-scaling code) plus `width/height`.
+- `edge_home` (since `0.7.9-dev.2`): the peer understands `edge_home` (see
+  "Edge handover" below). `input_extra_buttons`: it injects side buttons
+  (`button` 3/4) and `hwheel`; a source sends them only to such a peer and
+  swallows them otherwise (no "Back" on the controlling PC).
+- `display_edges` (since `0.7.9-dev.2`): `{edge: device_id}` of the sender's
+  Display Layout (only peers with a known device ID). It is repeated as
+  `{"type": "layout_info", "edges": {...}}` on every open link when the
+  layout changes. Absent (older peer): no arrangement check.
 
 **Backward compatibility:** old peers send a minimal `hello` (just
 `device_id`/`display_name`/`os`/`screen`). `platform_capabilities.parse_hello`
@@ -125,9 +136,10 @@ A `ping` client connects, sends `ping` (same v1 shape as `hello`), receives
 |-------------|-------------------------------------|--------------------------------------|
 | `mousemove` | `dx`, `dy`, `mode:"relative"`       | relative hardware delta (default)    |
 | `mousemove` | `x`, `y`, `source_screen`, `mode:"absolute"` | absolute src-screen position (GUI synthetic only) |
-| `mousedown` | `button` (0=L,1=R,2=M)             | button pressed                       |
+| `mousedown` | `button` (0=L,1=R,2=M,3=X1,4=X2)   | button pressed (3/4 only to `input_extra_buttons` peers) |
 | `mouseup`   | `button`                            | button released                      |
 | `wheel`     | `delta` (±120 per notch)           | vertical wheel                       |
+| `hwheel`    | `delta`                             | horizontal wheel / touchpad sideways scroll (`input_extra_buttons` peers) |
 | `key`       | `code` (Windows VK)                | key down                             |
 | `key_up`    | `code`                             | key up                               |
 
@@ -190,6 +202,19 @@ sends synthetic `key_up` / `mouseup` for anything still held. The target tracks
 what it injected and releases it if the peer vanishes. So no key/button stays
 stuck. This includes modifiers (Shift/Ctrl/Alt/Win), so a held modifier is never
 left down on the target after Return-to-local or a disconnect.
+
+#### Which hook events are forwarded (`0.7.9-dev.2`)
+`edge_handover.hook_origin` decides per hook event: only FlowShift's own
+injection (`dwExtraInfo` = `0x46535348`) and mouse messages Windows promotes
+from a touch screen or pen (`0xFF5157xx`) stay local. Events with the injected
+flag from any other program (a key remapper, a touchpad driver helper) are the
+user's input and are forwarded like physical ones. Before, every event with an
+injected flag stayed local, and the keyboard check used the mouse bit values
+(Ctrl and touchpad input did not arrive, Viktor 30.11.). Deactivation logs
+`forwarding deactivated (<reason>); hook input while forwarding: key:physical=..,
+mousemove:injected=..` so a log shows what the hooks saw. When the forwarding
+hooks start, the modifier state is read from the keyboard again (a Ctrl+Alt
+left over from the last switch turned digits into hotkeys).
 
 #### Extended-key injection (Shift+Arrow selection)
 Navigation keys — arrows, Home/End, Insert/Delete, PageUp/PageDown, right
@@ -285,6 +310,56 @@ Messages:
   below).
 - `edge_return` target -> source, sent when the cursor crosses the return edge.
 - `edge_cancel` either direction, sent on disconnect/shutdown/manual cleanup.
+  A cancel for a session this PC does not (yet) know is remembered: a switch
+  of this PC still waiting for its `edge_enter_ack` with that ID does not start.
+- `edge_home` controlled -> controlling PC (`0.7.9-dev.2`, peers with the
+  `edge_home` capability): `{"type": "edge_home", "exit_edge": "east",
+  "orthogonal_position": 0.5, "session_id": "", "source_identity": "..."}`,
+  see "Edge handover".
+- `edge_enter_reject` with `error: "controlled_by_you"`: the sender is driven
+  by this PC right now; its mouse went home instead (after `fwd_state
+  active=false`, so the sender holds its edge first).
+
+#### Edge handover (`0.7.9-dev.2`, `edge_handover.py`, Viktor 30.11.)
+
+A PC that is being controlled (a link reports `fwd_state active=true`, or an
+edge session as target) never starts its own switch from a pointer the other
+PC drives:
+
+- the entry edge of the session returns as before (`edge_return`);
+- an edge that leads to the controlling PC by this PC's own layout sends
+  `edge_home`; the controlling PC ends forwarding (`fwd_state active=false`,
+  keys released, preview stopped), puts its own pointer at the opposite edge
+  of the one the pointer left by (out east there, in west here), at the same
+  height, holds that edge and works locally at once. A controlling PC older
+  than `0.7.9-dev.2` gets `fwd_control request_deactivate` instead;
+- an edge to a third PC or to nothing does nothing;
+- a person at the controlled PC (its own mouse moved within 0.5 s, seen by the
+  always-on mouse hook) switches as usual, but `fwd_control
+  request_deactivate` goes first and `edge_enter` only after `ok`.
+
+The controlling PC answers an `edge_enter` from the PC it drives with
+`controlled_by_you` and comes home when it forwarded movement within 0.5 s
+(older FlowShift there); otherwise someone sits there: it stops forwarding
+first, then accepts. `deactivate_forward` ends only an own source session; a
+session as target is left alone (cancelling it caused the dead state of
+30.11.).
+
+Control watchdog (`edge_handover.ControlWatchdog`, every 40 ms): forwarding
+while the peer says it forwards to this PC (1.5 s), forwarding without a
+usable link (2 s), hooks left running (1.5 s): back to local; an edge session
+as target without control from there (4 s): cleared; `edge_home` without
+`fwd_state active=false` (1.5 s): `fwd_control request_deactivate`. Each
+logs one WARN line `control watchdog: ...` (Event Log).
+
+Arrangement check: from `display_edges`/`layout_info` both PCs compare the
+pair (`edge_handover.arrangement_mismatch`). `GET /api/status` gives
+`peers[].arrangement` and `edge_switching.arrangement_mismatches` (`kind`
+`different`/`missing_here`/`missing_there`, `own_edges`, `remote_edges`,
+`mirror_edges`, `can_mirror`, `message`). `POST /api/display/mirror
+{"peer_identity": "..."}` puts the peer at the edges that mirror its own
+arrangement (it leaves its other edges; an edge it takes from another peer is
+returned in `replaced`).
 
 Behaviour:
 

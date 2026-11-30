@@ -198,6 +198,11 @@ export function saveDisplayLayout(layout) {
   return post('/api/display/layout', { layout });
 }
 
+// Put a peer where its own Display Layout says this PC sits.
+export function mirrorArrangement(peerIdentity) {
+  return post('/api/display/mirror', { peer_identity: peerIdentity });
+}
+
 export function subscribeSSE(onEvent, onOpen) {
   const es = new EventSource(`${BASE}/api/events`);
   es.onmessage = (e) => {
