@@ -77,6 +77,22 @@ def _slow_accept(delay):
     return accept
 
 
+def _gated_accept(delay, gate, hold_from):
+    """Like ``_slow_accept``, but a stage holds at ``hold_from`` bytes until ``gate`` opens.
+
+    Keeps a transfer mid-way however slow the machine is, instead of hoping
+    the test polls inside a window of a few chunk delays.
+    """
+    original = cstr2.IncomingTransferStage.accept
+
+    def accept(self_stage, chunk, **kwargs):
+        time.sleep(delay)
+        if self_stage.bytes_done >= hold_from:
+            gate.wait(10)
+        return original(self_stage, chunk, **kwargs)
+    return accept
+
+
 class _StressFixture(_Fixture):
     def baseline_threads(self):
         # Let any start-up threads of freshly built managers settle first.
@@ -300,12 +316,17 @@ class CancellationStormTests(_StressFixture):
         pair = self.pair()
         baseline = self.baseline_threads()
         rng = random.Random(7)
-        patcher = mock.patch.object(cstr2.IncomingTransferStage, "accept", _slow_accept(0.05))
+        # Each stage stops after two of its four chunks until the cancel is out.
+        gate = threading.Event()
+        patcher = mock.patch.object(cstr2.IncomingTransferStage, "accept",
+                                    _gated_accept(0.05, gate, 2 * MIB))
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.addCleanup(gate.set)
         transfer_ids = []
         stale_ids = []
         for n in range(20):
+            gate.clear()
             item = self.capture_and_sync(pair, {f"storm{n}/c.bin": os.urandom(3 * MIB + n)})
             iid = item["item_id"]
             self.assertTrue(wait_until(
@@ -320,6 +341,7 @@ class CancellationStormTests(_StressFixture):
             side = rng.choice(("A", "B"))
             manager = pair.A if side == "A" else pair.B
             result = manager.cancel_stream_v2_session(tid, "user")
+            gate.set()
             self.assertTrue(result["ok"], result)
             # Burst: duplicate cancels, unsolicited ACKs, stale ids, malformed messages.
             stale = uuid.uuid4().hex

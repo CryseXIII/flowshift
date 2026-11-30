@@ -52,6 +52,19 @@
   - New program file `update_history.py` in installer `RequiredProgramFiles`,
     `build_release.ps1`, `test_release_packaging.ps1`; release tests
     `test_update_history`, `test_install_stop`.
+  - Smoke red in round 1, two causes fixed: (a) clipboard stream_v2: a
+    `resume_request` still in flight from the sender after a cancel reached
+    the receiver once the cancelled session was purged there, and
+    `_on_stream_v2_offer` opened a fresh stage nobody fed; it held the peer's
+    next transfer until the preflight timeout (reproduced here,
+    `test_cancellation_storm` iteration 18). The receiver now remembers
+    cancelled transfers 10 min after the drop (`_stream_v2_cancelled`, at most
+    512) and answers `transfer_terminal`, as it already did while the record
+    existed. The storm test also holds each stage at 2 MiB until its cancel is
+    out, instead of polling a ~0.1 s window. (b) `test_peer_hand_entered`
+    kept a reference to `istate.config` that `_learn_peer_device` replaces
+    with an updated copy; it now reads the current config (test only, the
+    copy-on-write in the app is right).
 - Previous: `0.7.9-dev.3`. Task `flowshift-zeiger-rueckkehr-zu-frueh`
   (Viktor 30.11.: controlling LAPTOP-K85O4NIN from BOOK-Viktor, the switch
   back came while the preview still showed the pointer in the middle). Built

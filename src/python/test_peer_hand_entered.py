@@ -302,12 +302,14 @@ class TrayHandEnteredPeerTests(unittest.TestCase):
 
     def test_first_link_fills_in_the_entry_and_the_north_edge_switches(self):
         fake = self.connect_outbound()
-        cfg = self.tray.istate.config
-        self.assertTrue(wait_until(lambda: cfg["peers"][0].get("device_id") == PEER_ID))
+        # _learn_peer_device swaps istate.config for an updated copy: always
+        # read the current one, a reference taken before the swap stays old.
+        self.assertTrue(wait_until(
+            lambda: self.tray.istate.config["peers"][0].get("device_id") == PEER_ID))
         # _learn_peer_device_id updates, saves and reloads the hotkeys in one
         # step under istate.lock; the check above reads without it.
         with self.tray.istate.lock:
-            pass
+            cfg = self.tray.istate.config
         self.assertEqual(cfg["peers"][0]["identity"], DEVICE)
         self.assertEqual(cfg["display_layout"]["edges"]["north"]["peer_identity"], DEVICE)
         self.assertEqual(cfg["hotkeys"][0]["action"], rm.FORWARD_PREFIX + DEVICE)
