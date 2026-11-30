@@ -344,6 +344,28 @@ herunterladen und installieren), dazu zwei Kanäle:
   Problem in einfachen Worten. Settings → Software Update zeigt das im Kasten
   **Update state of the other PCs**; niemand muss mehr zum anderen PC laufen.
   Ältere PCs melden es nicht; ihre Zeile nennt dann nur ihre Version.
+- **Update-Verlauf und „Last installed“** (ab `0.7.9-dev.1`, Viktor 30.11.):
+  Jeder PC führt `%ProgramData%\FlowShift\updates\update_history.json` (die
+  letzten 200 Schritte) und zeigt unter Software Update **Last installed**
+  (Version, wann, woher: GitHub, Forgejo, der andere PC mit Namen oder von
+  Hand per Setup.exe, Installationsskript oder USB-Paket) und die Liste
+  **Update history**: Angebot erhalten oder abgelehnt (mit Grund),
+  übertragen, Installation gestartet, installiert oder fehlgeschlagen; am
+  sendenden PC angeboten, vom anderen PC abgelehnt, übertragen, dort
+  installiert. Wechselt die Version ohne einen dieser Schritte, steht beim
+  nächsten Start „unknown source“ im Verlauf: kein stilles Installieren ohne
+  Eintrag. Der andere PC sieht „Last installed there“ im Kasten oben.
+- **Genaue Fehlermeldung beim GitHub-Check** (ab `0.7.9-dev.1`): Der Check ruft
+  `api.github.com` (neuestes Release), dann `github.com` und die GitHub-Dateiablage
+  (`release-assets.githubusercontent.com` bzw. `objects.githubusercontent.com`)
+  für die Update-Beschreibung und das Setup auf. Ein Fehler nennt die Adresse
+  und die Art: DNS-Server antwortet nicht (zu Hause: läuft der Pi-hole?),
+  Name unbekannt, DNS-Filter (Name zeigt auf `0.0.0.0`, z. B. Pi-hole-Sperre),
+  TLS (Zertifikat nicht vertrauenswürdig, meist ein Programm, das HTTPS
+  prüft), Zeitüberschreitung, Proxy, abgebrochen, GitHub-Limit von 60 Abfragen
+  pro Stunde ohne Anmeldung (mit Uhrzeit, wann es wieder geht). Nach einem
+  Netzfehler prüft FlowShift von selbst wieder: nach 2, 5, 15 und 30 Minuten,
+  danach stündlich, bis es klappt.
 - **Development**: jeder gemergte Stand aus dem eigenen Forgejo
   (`private-platform/flowshift`, Zweig `main`). Es gibt kein eigenes Paket:
   FlowShift liest alle 15 Minuten (und sofort nach einem Kanalwechsel) den
@@ -385,6 +407,16 @@ herunterladen und installieren), dazu zwei Kanäle:
   aktualisiert sich FlowShift erst bei der nächsten regulären Prüfung (15
   Minuten später); installiert man aus einem älteren Ordner, meldet der
   Installer die neuere Version.
+- **Installieren über ein laufendes FlowShift** (ab `0.7.9-dev.1`, Viktor
+  30.11.: über `0.7.1-dev.6` waren vier Läufe nötig): Ein Lauf genügt. Der
+  Installer (auch Setup.exe) bittet FlowShift ums Beenden, stoppt die
+  Autostart-Aufgabe, beendet danach jeden FlowShift-Prozess samt
+  Kindprozessen (Overlay, WebView2), auch ein FlowShift aus einem entpackten
+  USB-Ordner, und wartet höchstens 60 Sekunden, bis die Ports 45781/45782 und
+  der WebGUI-Port frei sind. TIME_WAIT-Reste alter Verbindungen zählen nicht
+  mehr als „belegt“ (das war die Ursache). Hält ein anderes Programm Dateien
+  des Programmordners offen, nennt `install.log` es mit PID und Namen. Ein
+  zweiter Lauf direkt danach ist gefahrlos.
 - **Updates von verbundenen Geräten** (ab `0.7.1-dev.2`, Viktor 25.11.): Sind
   zwei gekoppelte FlowShift-PCs verbunden, bietet der PC mit der höheren
   Version dem anderen sein installiertes Programm an (Programmdateien und

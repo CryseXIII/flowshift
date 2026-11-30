@@ -7,6 +7,13 @@ import * as api from '../api.js'
 // words the problem itself (peers[].update_diagnosis.text).
 const CHANNEL = { stable: 'Stable (GitHub)', development: 'Development (Forgejo)' }
 const VARIANT = { installed: 'installed', usb: 'installed from a USB package', source: 'not installed' }
+// Where that PC got its running version (update history, since 0.7.9).
+const SOURCE = {
+  github: 'GitHub (Stable)',
+  forgejo: 'Forgejo (Development)',
+  peer: 'the other PC',
+  manual: 'an installation by hand',
+}
 const POLICY = {
   notify: 'notify only',
   download: 'download automatically',
@@ -71,6 +78,13 @@ export default function PeerUpdateStates() {
                 Channel {CHANNEL[item.channel] || item.channel || '–'}; automatic updates {automaticText(item)};
                 last check {formatTime(item.last_check_at)}
                 {item.latest_version ? `; newest version found ${item.latest_version}` : ''}.
+              </span>
+            )}
+            {item.available && item.last_installed && (
+              <span className="update-muted" data-testid="peer-update-last-installed">
+                Last installed there: {item.last_installed.version} on {formatTime(item.last_installed.at)} from{' '}
+                {SOURCE[item.last_installed.source] || 'an unknown source'}
+                {item.last_installed.source === 'peer' && item.last_installed.peer ? ` ${item.last_installed.peer}` : ''}.
               </span>
             )}
             {item.text && (

@@ -25,6 +25,8 @@ STATUS_KEYS = {
     "operation_active", "development_mode", "last_error", "last_update_result",
     "recovery_notices", "source", "checked_channel", "development_access",
     "automatic_install_held", "last_install",
+    # Update history (Viktor 30.11.) and the re-check after a network failure.
+    "last_installed", "history", "network_retry_seconds",
 }
 
 

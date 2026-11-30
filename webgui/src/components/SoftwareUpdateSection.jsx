@@ -44,9 +44,12 @@ const ERROR_HINTS = {
 // is involved on this channel.
 const STABLE_ERROR_HINTS = {
   offline: 'No internet connection. Connect to the internet and click Check again.',
-  dns_error: 'github.com could not be found. Check the internet connection and click Check again.',
+  dns_error: 'The DNS lookup failed: no internet yet, or the DNS server of this network (for example a Pi-hole) did not answer. FlowShift checks again by itself.',
+  dns_blocked: 'A DNS filter in this network (for example Pi-hole) blocks GitHub: the name resolves to 0.0.0.0. Allow the address named below in the filter; FlowShift checks again by itself.',
+  tls_error: 'The secure connection to GitHub failed. Usually a security program or proxy that inspects HTTPS, or a wrong clock on this PC. FlowShift checks again by itself.',
+  proxy_error: 'The proxy set on this PC refused the connection to GitHub. FlowShift checks again by itself.',
   timeout: 'GitHub did not answer in time. Check the internet connection and click Check again.',
-  transport_error: 'The connection to GitHub failed. Check the internet connection and click Check again.',
+  transport_error: 'The connection to GitHub was cut off. Check the internet connection; FlowShift checks again by itself.',
   rate_limit: 'GitHub refused the check for now (too many requests from this network). FlowShift tries again later; you can also click Check again in an hour.',
   server_error: 'GitHub had a server problem. Click Check again in a few minutes.',
   http_error: 'GitHub answered unexpectedly. Click Check again later.',
@@ -116,10 +119,27 @@ function formatMegabytes(value) {
   return `${(value / (1024 * 1024)).toFixed(1)} MB`
 }
 
+// Network failures of a check: the hint plus the exact failure and the
+// address it happened on (Viktor 30.11.: "The connection to GitHub failed"
+// alone did not say whether DNS, the Pi-hole, TLS or a limit was the cause).
+const NETWORK_CODES = new Set(['offline', 'dns_error', 'dns_blocked', 'timeout', 'transport_error', 'tls_error', 'proxy_error', 'rate_limit', 'server_error', 'http_error', 'source_unreachable'])
+
 function errorText(error) {
   if (!error) return null
   if (typeof error === 'string') return error
-  return ERROR_HINTS[error.code] || STABLE_ERROR_HINTS[error.code] || error.message || error.code || JSON.stringify(error)
+  const hint = ERROR_HINTS[error.code] || STABLE_ERROR_HINTS[error.code]
+  if (hint && NETWORK_CODES.has(error.code) && (error.message || error.host)) {
+    const detail = error.message && error.message !== hint ? ` Details: ${error.message}` : ''
+    const address = error.host && !(error.message || '').includes(error.host) ? ` Address: ${error.host}.` : ''
+    return `${hint}${detail}${address}`
+  }
+  return hint || error.message || error.code || JSON.stringify(error)
+}
+
+function formatRetry(seconds) {
+  if (typeof seconds !== 'number' || seconds < 0) return null
+  if (seconds < 90) return 'in about a minute'
+  return `in about ${Math.round(seconds / 60)} minutes`
 }
 
 const FOUND_STATES = new Set(['update_available', 'downloading', 'downloaded', 'waiting_for_idle', 'install_handoff', 'installing', 'restarting'])
@@ -398,6 +418,14 @@ export default function SoftwareUpdateSection() {
             <div><span>Last check</span><strong>{formatDate(update.last_check_at)}</strong></div>
             <div><span>Last successful check</span><strong>{formatDate(update.last_successful_check_at)}</strong></div>
             <div><span>Status</span><strong>{STATE_LABELS[state] || state || 'Unknown'}</strong></div>
+            <div data-testid="update-last-installed">
+              <span>Last installed</span>
+              <strong>
+                {update.last_installed
+                  ? `${update.last_installed.version} · ${formatDate(update.last_installed.at)} · ${update.last_installed.source_label || 'unknown source'}`
+                  : 'Not recorded yet'}
+              </strong>
+            </div>
           </div>
 
           <ol className="update-steps" data-testid="update-steps" aria-label="Update steps">
@@ -471,6 +499,11 @@ export default function SoftwareUpdateSection() {
           )}
 
           {lastError && <div className="msg-box error update-error" aria-live="polite">{lastError}</div>}
+          {lastError && update.last_error?.operation === 'check' && formatRetry(update.network_retry_seconds) && (
+            <div className="update-recovery" data-testid="update-network-retry">
+              FlowShift checks again by itself {formatRetry(update.network_retry_seconds)}.
+            </div>
+          )}
           {failedInstall && (
             <div className="update-notice warning" data-testid="update-last-install" aria-live="polite">
               <strong>Update to {failedInstall.to_version} was not installed ({formatDate(failedInstall.finished_at)})</strong>
@@ -591,6 +624,19 @@ export default function SoftwareUpdateSection() {
               {operation === 'install' ? 'Installing...' : 'Install'}
             </button>
           </div>
+
+          {Array.isArray(update.history) && update.history.length > 0 && (
+            <details className="update-history" data-testid="update-history">
+              <summary>Update history ({update.history.length})</summary>
+              <ul>
+                {update.history.map((entry, index) => (
+                  <li key={`${entry.at}-${entry.event}-${index}`} data-event={entry.event}>
+                    <span className="update-muted">{formatDate(entry.at)}</span> {entry.text}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
 
           {!update.development_mode && <PeerUpdatePanel />}
 

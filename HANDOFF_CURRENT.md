@@ -2,10 +2,56 @@
 
 ## Release state
 
-- Current version: `0.7.8-dev.5` (`v0.7.7` is tagged, so main goes on
-  towards `v0.7.8`; `0.7.8-dev.4` belongs to the parallel task
-  `flowshift-stable-update-alte-usb-fassung`, `0.7.8-dev.2` to
-  `flowshift-verbindung-gleicher-netzweg`). Task `flowshift-update-anderer-pc-von-hier` (Viktor
+- Current version: `0.7.9-dev.1` (`v0.7.8` is published, main goes on
+  towards `v0.7.9`). Task `flowshift-installieren-und-update-zweiter-pc`
+  (Viktor 30.11.: LAPTOP-K85O4NIN went from USB `0.7.1-dev.6` to `0.7.8` only
+  after four manual runs of the install script; unclear whether the
+  connection installed too; BOOK-Viktor's log 29.11. 11:55:16 "The last check
+  failed: The connection to GitHub failed", 11:56:43 "Up to date"):
+  - Installer stop (cause found in code, not run on Windows): the old
+    `Wait-FlowShiftPortsClosed` counted every TCP entry on 45781/45782, also
+    TIME_WAIT entries (owner PID 0) that Windows keeps ~2 min after FlowShift
+    closed its links to BOOK-Viktor; after 20 s the run failed with "ports
+    still used by another program", restarted the old FlowShift (which linked
+    again), so the next run met the same. New stop block in
+    `install_flowshift.ps1` (`Get-FlowShiftPortUsers` only living owners,
+    TCP+UDP, WebGUI port from `webgui\config.json`; `Get-FlowShiftProcessSet`
+    program folder + tray/service/overlay_host from another folder + child
+    tree incl. `msedgewebview2.exe`, never the own ancestors or
+    installer/updater; `Stop-RunningFlowShift`: control socket, then
+    `Stop-ScheduledTask`, 15 s grace, kill children first, one deadline
+    `$StopTimeoutSec` 60 s, error and `install.log` name what still runs;
+    `Move-InstallDirAside` retries 30 s and names file holders through the
+    Windows Restart Manager `Get-InstallDirLockers`; `Fail` logs the run state).
+    Uninstaller wait filters TIME_WAIT too. Marker `manual_install.json` gets
+    `installed_by` (`setup` from `FlowShift.iss` `-InstalledBy setup`, `usb`,
+    `script`) and `previous_version`. Contract tests `test_install_stop.py`.
+  - GitHub check: `update_client.classify_network_error` (DNS no answer /
+    unknown with Pi-hole hint, `dns_blocked` after one resolve finds only
+    `0.0.0.0`/loopback, `tls_error`, `proxy_error`, timeout with seconds,
+    refused/no route `offline`, reset `transport_error`); HTTP: `rate_limit`
+    only for 403 + `X-RateLimit-Remaining: 0` or 429 (reset time), other 403
+    `http_error`. Every error has `host` (`api.github.com`, `github.com`,
+    `release-assets.githubusercontent.com`, Forgejo); `UpdateResult.host`,
+    `last_error.host`, download errors too (`update_download._network_failure`),
+    sent in `peer_update_diagnosis.error.host`. `UpdateManager` re-checks
+    after a network failure (`NETWORK_RETRY_DELAYS` 2/5/15/30 min, then 60;
+    `network_retry_seconds` in the status). Live cause on the laptop on 29.11.
+    unknown (old client said only `transport_error`, the next check was green).
+  - Update history: new `update_history.py`
+    (`updates/update_history.json`, 200 entries, repeats within 6 h merged);
+    `UpdateManager` records `install_started` (github/forgejo) and on every
+    start `reconcile_start` (manual marker, pending install, `unknown`,
+    `install_failed` with cause code, never raw updater text);
+    `PeerUpdateController`/`PeerUpdateMonitor(history=...)` record offer,
+    decline (reason), transfer, install start/fail and, on the sender, offered,
+    peer declined/transferred/installed/failed. Status: `last_installed`,
+    `history` (40), shown in Software Update and in "Update state of the other
+    PCs" (`last_installed`). WebGUI tests written, not run here.
+  - New program file `update_history.py` in installer `RequiredProgramFiles`,
+    `build_release.ps1`, `test_release_packaging.ps1`; release tests
+    `test_update_history`, `test_install_stop`.
+- Previous: `0.7.8-dev.5`. Task `flowshift-update-anderer-pc-von-hier` (Viktor
   28.11. 18:00/18:43: BOOK-Viktor `0.7.8-dev.1` offered three times to
   LAPTOP-K85O4NIN `0.7.1-dev.6`, no answer; the laptop refused the preview
   with `pairing_required` while it was linked and controlled BOOK-Viktor):

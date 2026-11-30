@@ -43,9 +43,20 @@ ERROR_FILESYSTEM = "download_filesystem_error"
 
 
 class DownloadError(OSError):
-    def __init__(self, code, message):
+    def __init__(self, code, message, host=None):
         super().__init__(message)
         self.code = code
+        # Address of the failed request (github.com, the GitHub file host).
+        self.host = host
+
+
+def _network_failure(code, exc, request):
+    """Download error with the kind of failure and the host (Viktor 30.11.),
+    the same words as the check (update_client.classify_network_error)."""
+    import update_client
+    host = update_client._host_of(request.url)
+    detail = update_client.classify_network_error(exc, host, request.timeout)
+    return DownloadError(code, f"Installer download failed: {detail}", host)
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,13 +146,17 @@ def _request(transport, request):
             raise TypeError("download transport returned an invalid response")
         return response
     except (TimeoutError, socket.timeout) as exc:
-        raise DownloadError(ERROR_TIMEOUT, "Installer download timed out") from exc
+        raise _network_failure(ERROR_TIMEOUT, exc, request) from exc
     except URLError as exc:
-        raise DownloadError(ERROR_TRANSPORT, "Installer download transport failed") from exc
+        reason = getattr(exc, "reason", None)
+        code = ERROR_TIMEOUT if isinstance(reason, (TimeoutError, socket.timeout)) else ERROR_TRANSPORT
+        raise _network_failure(code, exc, request) from exc
     except (OSError, TypeError) as exc:
         if isinstance(exc, DownloadError):
             raise
-        raise DownloadError(ERROR_TRANSPORT, "Installer download transport failed") from exc
+        if isinstance(exc, TypeError):
+            raise DownloadError(ERROR_TRANSPORT, "Installer download transport failed") from exc
+        raise _network_failure(ERROR_TRANSPORT, exc, request) from exc
 
 
 def asset_basename(version, channel=CHANNEL_STABLE):

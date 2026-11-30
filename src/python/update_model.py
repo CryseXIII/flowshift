@@ -9,7 +9,8 @@ from version import SemVer, parse_release_tag, parse_semver
 
 
 REPOSITORY = "CryseXIII/flowshift"
-LATEST_RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
+LATEST_RELEASE_HOST = "api.github.com"
+LATEST_RELEASE_API = f"https://{LATEST_RELEASE_HOST}/repos/{REPOSITORY}/releases/latest"
 INSTALLER_ASSET = "FlowShift-Setup.exe"
 MANIFEST_ASSET = "update-manifest.json"
 CHECKSUMS_ASSET = "SHA256SUMS.txt"
@@ -62,6 +63,10 @@ ERROR_TIMEOUT = "timeout"
 ERROR_DNS = "dns_error"
 ERROR_OFFLINE = "offline"
 ERROR_TRANSPORT = "transport_error"
+# Since 0.7.9 (Viktor 30.11.): the kind of network failure, with the host.
+ERROR_TLS = "tls_error"
+ERROR_DNS_BLOCKED = "dns_blocked"
+ERROR_PROXY = "proxy_error"
 ERROR_RESPONSE_TOO_LARGE = "response_too_large"
 ERROR_MALFORMED_JSON = "malformed_json"
 ERROR_INVALID_VERSION = "invalid_version"
@@ -89,9 +94,12 @@ _OFFICIAL_GITHUB_HOSTS = frozenset({
 class UpdateValidationError(ValueError):
     """A validation failure carrying a stable manager-facing error code."""
 
-    def __init__(self, code, message):
+    def __init__(self, code, message, host=None):
         super().__init__(message)
         self.code = code
+        # Address of the failed request (api.github.com, github.com, the
+        # GitHub file host, Forgejo), None when no request was involved.
+        self.host = host
 
 
 class NoStableRelease(UpdateValidationError):
@@ -144,6 +152,7 @@ class UpdateResult:
     release: ReleaseDescriptor | None = None
     error_code: str | None = None
     message: str = ""
+    host: str | None = None
 
 
 def is_official_github_host(host):

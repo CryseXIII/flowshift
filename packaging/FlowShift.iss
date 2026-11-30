@@ -78,7 +78,9 @@ begin
   if CurStep <> ssPostInstall then
     Exit;
 
-  UpdateArgument := '';
+  { Started by hand: the installed FlowShift records "installed by hand
+    (FlowShift-Setup.exe)" in its update history. }
+  UpdateArgument := '-InstalledBy setup';
   if HasCommandLineParameter('/FLOWUPDATE') then
     UpdateArgument := '-FlowUpdate';
 

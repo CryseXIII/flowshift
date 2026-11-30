@@ -6,10 +6,12 @@ import hashlib
 import io
 import json
 import socket
+import ssl
 import threading
 import zipfile
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin
+from datetime import datetime, timezone
+from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import version
@@ -32,10 +34,14 @@ from update_model import (
     ERROR_TIMEOUT,
     ERROR_TOO_MANY_REDIRECTS,
     ERROR_INVALID_SOURCE,
+    ERROR_TLS,
+    ERROR_DNS_BLOCKED,
+    ERROR_PROXY,
     ERROR_TRANSPORT,
     FORGEJO_BRANCH,
     FORGEJO_BRANCH_API,
     LATEST_RELEASE_API,
+    LATEST_RELEASE_HOST,
     MAX_SOURCE_ARCHIVE_SIZE,
     NoStableRelease,
     STATUS_ERROR,
@@ -62,7 +68,8 @@ API_RESPONSE_MAX_BYTES = 1024 * 1024
 MANIFEST_RESPONSE_MAX_BYTES = 256 * 1024
 MAX_MANIFEST_REDIRECTS = 5
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-_UNREACHABLE_CODES = frozenset({ERROR_TIMEOUT, ERROR_DNS, ERROR_OFFLINE, ERROR_TRANSPORT})
+_UNREACHABLE_CODES = frozenset({ERROR_TIMEOUT, ERROR_DNS, ERROR_OFFLINE, ERROR_TRANSPORT,
+                                ERROR_TLS, ERROR_DNS_BLOCKED, ERROR_PROXY})
 UNREACHABLE_MESSAGE = ("Forgejo is not reachable; the development channel needs the own "
                        "network or VPN. The check is repeated automatically.")
 SOURCE_TIMEOUT_SECONDS = 60
@@ -99,8 +106,10 @@ class _NoRedirect(HTTPRedirectHandler):
 class UrllibTransport:
     """One-request transport; redirect decisions remain in the update client."""
 
-    def __init__(self):
+    def __init__(self, resolver=socket.getaddrinfo):
         self._opener = build_opener(_NoRedirect())
+        # Asked only after a failed connect: does a DNS filter answer 0.0.0.0?
+        self.resolver = resolver
 
     def request(self, request):
         raw_request = Request(request.url, headers=request.headers, method="GET")
@@ -135,9 +144,9 @@ def _emit(logger, code, message):
         pass
 
 
-def _error(code, message, logger, status=STATUS_ERROR):
-    _emit(logger, code, message)
-    return UpdateResult(status=status, error_code=code, message=message)
+def _error(code, message, logger, status=STATUS_ERROR, host=None):
+    _emit(logger, code, f"{message} [host {host}]" if host else message)
+    return UpdateResult(status=status, error_code=code, message=message, host=host)
 
 
 def _header(headers, name):
@@ -147,7 +156,113 @@ def _header(headers, name):
     return None
 
 
+# Windows (WSA*) and POSIX error numbers of the same network failures.
+_DNS_NO_ANSWER = frozenset({11002, 11003, -3, -4})      # DNS server did not answer
+_NO_ROUTE = frozenset({10050, 10051, 10065, 100, 101, 113})
+_ADDRESS_NOT_AVAILABLE = frozenset({10049, 99, 49})     # e.g. connect to 0.0.0.0
+_BLOCKED_ADDRESSES = ("0.0.0.0", "::", "127.", "::1")
+_DETAIL_LIMIT = 160
+
+
+def _host_of(url):
+    try:
+        return (urlsplit(url).hostname or "").lower() or None
+    except ValueError:
+        return None
+
+
+def _service(host):
+    return "Forgejo" if host and "github" not in host else "GitHub"
+
+
+def _short_reason(exc):
+    text = " ".join(str(getattr(exc, "reason", None) or exc or type(exc).__name__).split())
+    return text[:_DETAIL_LIMIT]
+
+
+def _errno(exc):
+    number = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
+    return number if isinstance(number, int) else None
+
+
+def _blocked_by_dns_filter(host, resolver):
+    """True when ``host`` resolves only to 0.0.0.0/::/loopback: a DNS filter
+    (Pi-hole, router or security program) answers instead of GitHub."""
+    if resolver is None or not host:
+        return False
+    try:
+        rows = resolver(host, 443, 0, socket.SOCK_STREAM)
+    except (OSError, UnicodeError, ValueError):
+        return False
+    addresses = {row[4][0] for row in rows if isinstance(row, tuple) and len(row) > 4}
+    return bool(addresses) and all(str(address).startswith(_BLOCKED_ADDRESSES) for address in addresses)
+
+
+def classify_network_error(exc, host, timeout=None, resolver=None):
+    """One failed request as ``UpdateValidationError`` with the kind of
+    failure (DNS, DNS filter, TLS, timeout, refused, proxy) and the host.
+
+    Viktor 30.11.: the laptop only showed "The connection to GitHub failed";
+    the Pi-hole of the home network was off for a while on 28.11.
+    """
+    host_text = host or "the update server"
+    service = _service(host)
+    reason = getattr(exc, "reason", None) if isinstance(exc, URLError) else None
+    inner = reason if isinstance(reason, BaseException) else exc
+    number = _errno(inner)
+    if isinstance(inner, (TimeoutError, socket.timeout)):
+        seconds = f" within {int(timeout)} s" if timeout else " in time"
+        return UpdateValidationError(
+            ERROR_TIMEOUT, f"{host_text} did not answer{seconds} (slow or interrupted internet "
+                           "connection)", host)
+    if isinstance(inner, socket.gaierror):
+        if number in _DNS_NO_ANSWER:
+            text = (f"DNS: the DNS server did not answer for {host_text} (no internet yet, or the "
+                    "DNS server of the network is off; at home: is the Pi-hole running?)")
+        else:
+            text = (f"DNS: {host_text} could not be found (the DNS server does not know the name; "
+                    "a DNS filter such as Pi-hole may block it, or there is no internet)")
+        return UpdateValidationError(ERROR_DNS, f"{text} [{_short_reason(inner)}]", host)
+    if isinstance(inner, ssl.SSLCertVerificationError):
+        detail = getattr(inner, "verify_message", None) or _short_reason(inner)
+        return UpdateValidationError(
+            ERROR_TLS, f"TLS: the certificate of {host_text} is not trusted on this PC ({detail}); "
+                       "usually a security program or proxy that inspects HTTPS, or a wrong PC clock",
+            host)
+    if isinstance(inner, ssl.SSLError):
+        return UpdateValidationError(
+            ERROR_TLS, f"TLS: the secure connection to {host_text} failed ({_short_reason(inner)}); "
+                       "usually a security program or proxy that inspects HTTPS", host)
+    text = _short_reason(inner)
+    if "tunnel connection failed" in text.lower() or "proxy" in text.lower():
+        return UpdateValidationError(
+            ERROR_PROXY, f"Proxy: the proxy of this PC refused the connection to {host_text} "
+                         f"({text})", host)
+    if (isinstance(inner, ConnectionRefusedError) or number in _ADDRESS_NOT_AVAILABLE
+            or number in _NO_ROUTE) and _blocked_by_dns_filter(host, resolver):
+        return UpdateValidationError(
+            ERROR_DNS_BLOCKED, f"DNS filter: {host_text} resolves to 0.0.0.0 on this network, so a "
+                               f"DNS filter (for example Pi-hole) blocks {service}; allow {host_text} "
+                               "there", host)
+    if number in _NO_ROUTE:
+        return UpdateValidationError(
+            ERROR_OFFLINE, f"No network route to {host_text} (no internet connection) [{text}]", host)
+    if isinstance(inner, ConnectionRefusedError):
+        return UpdateValidationError(
+            ERROR_OFFLINE, f"{host_text} refused the connection (no internet connection, or a "
+                           f"firewall blocks it) [{text}]", host)
+    if isinstance(inner, (ConnectionResetError, ConnectionAbortedError)):
+        return UpdateValidationError(
+            ERROR_TRANSPORT, f"The connection to {host_text} was cut off (often a security program, "
+                             f"proxy or unstable connection) [{text}]", host)
+    if isinstance(inner, ConnectionError):
+        return UpdateValidationError(ERROR_OFFLINE, f"{host_text} is unreachable [{text}]", host)
+    return UpdateValidationError(
+        ERROR_TRANSPORT, f"The connection to {host_text} failed ({type(inner).__name__}: {text})", host)
+
+
 def _request(transport, request):
+    host = _host_of(request.url)
     try:
         response = transport.request(request) if hasattr(transport, "request") else transport(request)
         if not isinstance(response, HttpResponse):
@@ -156,26 +271,14 @@ def _request(transport, request):
             raise ResponseTooLarge("response exceeds byte limit")
         return response
     except ResponseTooLarge as exc:
-        raise UpdateValidationError(ERROR_RESPONSE_TOO_LARGE, str(exc)) from exc
-    except (TimeoutError, socket.timeout) as exc:
-        raise UpdateValidationError(ERROR_TIMEOUT, "GitHub request timed out") from exc
-    except socket.gaierror as exc:
-        raise UpdateValidationError(ERROR_DNS, "GitHub host could not be resolved") from exc
-    except URLError as exc:
-        reason = exc.reason
-        if isinstance(reason, (TimeoutError, socket.timeout)):
-            raise UpdateValidationError(ERROR_TIMEOUT, "GitHub request timed out") from exc
-        if isinstance(reason, socket.gaierror):
-            raise UpdateValidationError(ERROR_DNS, "GitHub host could not be resolved") from exc
-        if isinstance(reason, ConnectionError):
-            raise UpdateValidationError(ERROR_OFFLINE, "GitHub is unreachable") from exc
-        raise UpdateValidationError(ERROR_TRANSPORT, "GitHub transport failed") from exc
-    except ConnectionError as exc:
-        raise UpdateValidationError(ERROR_OFFLINE, "GitHub is unreachable") from exc
-    except OSError as exc:
-        raise UpdateValidationError(ERROR_TRANSPORT, "GitHub transport failed") from exc
+        raise UpdateValidationError(ERROR_RESPONSE_TOO_LARGE, str(exc), host) from exc
+    except (OSError, URLError) as exc:
+        raise classify_network_error(exc, host, request.timeout,
+                                     getattr(transport, "resolver", None)) from exc
     except Exception as exc:
-        raise UpdateValidationError(ERROR_TRANSPORT, "GitHub transport failed") from exc
+        raise UpdateValidationError(
+            ERROR_TRANSPORT, f"The connection to {host or 'the update server'} failed "
+                             f"({type(exc).__name__})", host) from exc
 
 
 def _decode_json(body, context):
@@ -185,16 +288,45 @@ def _decode_json(body, context):
         raise UpdateValidationError(ERROR_MALFORMED_JSON, f"{context} is not valid UTF-8 JSON") from exc
 
 
-def _check_api_status(response):
+def _rate_limit_reset(headers):
+    value = _header(headers, "X-RateLimit-Reset")
+    try:
+        return datetime.fromtimestamp(int(value), timezone.utc).strftime("%H:%M UTC")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _is_rate_limited(response):
+    if response.status == 429:
+        return True
+    if response.status != 403:
+        return False
+    if str(_header(response.headers, "X-RateLimit-Remaining") or "").strip() == "0":
+        return True
+    return b"rate limit" in response.body[:2048].lower()
+
+
+def _check_api_status(response, host=LATEST_RELEASE_HOST):
     if response.status == 200:
         return
+    if _is_rate_limited(response):
+        reset = _rate_limit_reset(response.headers)
+        raise UpdateValidationError(
+            ERROR_RATE_LIMIT,
+            f"{host}: GitHub's limit of 60 checks per hour for this network (without sign-in) is "
+            f"used up (HTTP {response.status}); "
+            + (f"free again at {reset}" if reset else "free again within an hour"), host)
     if response.status == 403:
-        raise UpdateValidationError(ERROR_RATE_LIMIT, "GitHub API rate limit or access denial")
+        raise UpdateValidationError(
+            ERROR_HTTP, f"{host} refused access (HTTP 403, no rate limit); a proxy or web filter "
+                        "on this network may block GitHub", host)
     if response.status == 404:
-        raise NoStableRelease(ERROR_NO_RELEASE, "GitHub has no latest release")
+        raise NoStableRelease(ERROR_NO_RELEASE, "GitHub has no latest release", host)
     if 500 <= response.status <= 599:
-        raise UpdateValidationError(ERROR_SERVER, "GitHub API server error")
-    raise UpdateValidationError(ERROR_HTTP, f"unexpected GitHub API status {response.status}")
+        raise UpdateValidationError(ERROR_SERVER, f"{host} had a server error (HTTP {response.status})",
+                                    host)
+    raise UpdateValidationError(ERROR_HTTP, f"{host} answered unexpectedly (HTTP {response.status})",
+                                host)
 
 
 def _fetch_manifest(transport, initial_url, headers, channel=CHANNEL_STABLE):
@@ -221,11 +353,18 @@ def _fetch_manifest(transport, initial_url, headers, channel=CHANNEL_STABLE):
         if channel == CHANNEL_DEVELOPMENT and response.status in {401, 403, 404}:
             raise UpdateValidationError(ERROR_CREDENTIALS_REJECTED,
                                         "Forgejo refused the package download")
-        if response.status == 403:
-            raise UpdateValidationError(ERROR_RATE_LIMIT, "manifest download access denied")
+        host = _host_of(url)
+        if response.status in {403, 429}:
+            if _is_rate_limited(response):
+                _check_api_status(response, host)
+            raise UpdateValidationError(
+                ERROR_HTTP, f"{host} refused the update description (HTTP {response.status}); a "
+                            "proxy or web filter on this network may block the GitHub file host", host)
         if 500 <= response.status <= 599:
-            raise UpdateValidationError(ERROR_SERVER, "GitHub manifest server error")
-        raise UpdateValidationError(ERROR_HTTP, f"unexpected manifest status {response.status}")
+            raise UpdateValidationError(ERROR_SERVER, f"{host} had a server error (HTTP "
+                                                      f"{response.status})", host)
+        raise UpdateValidationError(ERROR_HTTP, f"{host} answered unexpectedly (HTTP "
+                                                f"{response.status})", host)
 
 
 def discover_stable_release(current_version=version.APP_VERSION, transport=None, logger=None):
@@ -254,9 +393,9 @@ def discover_stable_release(current_version=version.APP_VERSION, transport=None,
         manifest = _decode_json(_fetch_manifest(transport, release.manifest_url, headers), "manifest")
         descriptor = validate_manifest_payload(manifest, release)
     except NoStableRelease as exc:
-        return _error(exc.code, str(exc), logger, STATUS_NO_STABLE_RELEASE)
+        return _error(exc.code, str(exc), logger, STATUS_NO_STABLE_RELEASE, getattr(exc, "host", None))
     except UpdateValidationError as exc:
-        return _error(exc.code, str(exc), logger)
+        return _error(exc.code, str(exc), logger, host=getattr(exc, "host", None))
 
     status = STATUS_UPDATE_AVAILABLE if descriptor.relation == "newer" else STATUS_UP_TO_DATE
     _emit(logger, status, f"stable release {descriptor.tag} validated")
@@ -364,9 +503,10 @@ def discover_development_release(current_version=version.APP_VERSION, transport=
         size, digest = _verified_source_digest(transport, headers, commit, remote)
         descriptor = development_descriptor(current, remote, commit, summary, size, digest)
     except UpdateValidationError as exc:
+        host = getattr(exc, "host", None)
         if exc.code in _UNREACHABLE_CODES:
-            return _error(ERROR_SOURCE_UNREACHABLE, UNREACHABLE_MESSAGE, logger)
-        return _error(exc.code, str(exc), logger)
+            return _error(ERROR_SOURCE_UNREACHABLE, f"{UNREACHABLE_MESSAGE} ({exc})", logger, host=host)
+        return _error(exc.code, str(exc), logger, host=host)
 
     _emit(logger, STATUS_UPDATE_AVAILABLE,
           f"development state {descriptor.version} ({commit[:10]}) verified")

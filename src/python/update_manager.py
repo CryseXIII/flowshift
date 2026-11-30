@@ -13,6 +13,7 @@ import time
 import install_lock
 import update_client
 import update_diagnosis
+import update_history
 from update_download import DownloadError, DownloadedAsset, asset_basename, download_installer
 from update_model import (
     CHANNEL_DEVELOPMENT,
@@ -69,6 +70,16 @@ ERROR_INSTALL_BUSY = "install_busy"
 # its limit of 60 per hour.
 DEVELOPMENT_CHECK_INTERVAL_SECONDS = 15 * 60
 STABLE_CHECK_INTERVAL_SECONDS = 6 * 60 * 60
+# Pauses before the automatic re-check after a network failure of a check
+# (Viktor 30.11.: Pi-hole at home off for a while, laptop checked right after
+# the start before its network was up): 2, 5, 15 and 30 minutes, then hourly.
+NETWORK_RETRY_DELAYS = (120.0, 300.0, 900.0, 1800.0, 3600.0)
+NETWORK_RETRY_CODES = frozenset({
+    "timeout", "dns_error", "dns_blocked", "offline", "transport_error", "tls_error",
+    "proxy_error", "rate_limit", "server_error", "source_unreachable",
+})
+# Entries of the update history in the status (Software Update shows them).
+HISTORY_SHOWN = 40
 _PERIODIC_CHECK_STATES = frozenset({IDLE, UP_TO_DATE, UPDATE_AVAILABLE, ERROR})
 # Results of the other channel's last check that are shown as "not checked
 # yet" after a channel switch (a downloaded package of the other channel too).
@@ -192,7 +203,8 @@ class UpdateManager:
                  install_retry_interval=2.0, channel_getter=None, token_provider=None,
                  development_check_interval=DEVELOPMENT_CHECK_INTERVAL_SECONDS,
                  stable_check_interval=STABLE_CHECK_INTERVAL_SECONDS,
-                 install_lock_check=None, manual_install_hold=None, elevation_check=None):
+                 install_lock_check=None, manual_install_hold=None, elevation_check=None,
+                 history=None, network_retry_delays=NETWORK_RETRY_DELAYS):
         if data_dir is None and state_path is None:
             program_data = os.environ.get("PROGRAMDATA") or str(Path.home())
             data_dir = Path(program_data) / "FlowShift"
@@ -211,6 +223,14 @@ class UpdateManager:
         self._stable_check_interval = max(0.05, float(stable_check_interval))
         self._last_check_admitted = None
         self._policy_started_at = None
+        # After a check failed on the network (DNS, TLS, timeout, no
+        # connection, GitHub limit) the policy checks again by itself after
+        # these pauses (one more per failure, the last one repeats), not only
+        # after the next regular interval (Stable: 6 h).
+        self._network_retry_delays = tuple(max(0.05, float(value)) for value in network_retry_delays) \
+            or NETWORK_RETRY_DELAYS
+        self._network_failures = 0
+        self._last_check_failed_at = None
         self._download_transport = download_transport
         self._logger = logger
         self._safety_query = safety_query or (
@@ -260,6 +280,19 @@ class UpdateManager:
         # checkout started FlowShift, which immediately launched a second
         # update while the first one was still running.
         self._manual_install = install_lock.consume_manual_install(self.data_dir, current_version)
+        # Update history (Viktor 30.11.): how this version got here (GitHub,
+        # Forgejo, another PC, by hand), recorded once per start; a version
+        # change without any known step becomes an "unknown source" entry.
+        self._history = history if history is not None else update_history.UpdateHistory(self.data_dir)
+        external = self._external_result()
+        try:
+            for entry in self._history.reconcile_start(
+                    current_version, manual=self._manual_install, result=external,
+                    failure_cause=(classify_install_failure(external.get("error"))
+                                   if external and external["result"] != "success" else None)):
+                _emit(self._logger, "update_history", update_history.describe(entry))
+        except Exception as exc:
+            _emit(self._logger, "update_history_failed", f"{type(exc).__name__}: {exc}")
         if self._manual_install is not None:
             hold = (self._development_check_interval if manual_install_hold is None
                     else max(0.0, float(manual_install_hold)))
@@ -351,6 +384,9 @@ class UpdateManager:
         value["automatic_install_held"] = bool(
             descriptor is not None and descriptor.version == self._failed_install_version())
         value["last_install"] = self._last_install()
+        value["last_installed"] = self._history.last_installed()
+        value["history"] = self._history.entries(HISTORY_SHOWN)
+        value["network_retry_seconds"] = self.network_retry_remaining()
         with self._admission_lock:
             value["active_operation"] = self._active_operation
             value["reservation_held"] = self._reservation_held
@@ -652,6 +688,8 @@ class UpdateManager:
             return
 
         completed = utc_now()
+        if result.status != STATUS_ERROR:
+            self._network_failures = 0
         timestamps = {**self._machine.snapshot()["timestamps"], "check_completed_at": completed}
         result_record = {
             "status": result.status,
@@ -698,7 +736,16 @@ class UpdateManager:
             return
         code = result.error_code or "discovery_error"
         self._set_error(code, result.message or "Update discovery failed", "check",
-                        result_record=result_record, timestamps=timestamps)
+                        result_record=result_record, timestamps=timestamps,
+                        host=getattr(result, "host", None))
+        if code in NETWORK_RETRY_CODES:
+            self._network_failures += 1
+            self._last_check_failed_at = time.monotonic()
+            _emit(self._logger, "check_retry_scheduled",
+                  f"Update check failed on the network ({code}); FlowShift checks again by itself "
+                  f"in {self._network_retry_delay() / 60:.0f} min")
+        else:
+            self._network_failures = 0
         _emit(self._logger, "check_failed", result.message or code)
 
     def _run_download(self):
@@ -743,7 +790,7 @@ class UpdateManager:
                 token_provider=self._token_provider,
             )
         except DownloadError as exc:
-            self._set_error(exc.code, str(exc), "download")
+            self._set_error(exc.code, str(exc), "download", host=getattr(exc, "host", None))
             _emit(self._logger, "download_failed", f"{exc.code}: {exc}")
             return
         if self._shutdown.is_set():
@@ -840,6 +887,10 @@ class UpdateManager:
             return
 
         self._transition(INSTALLING, last_error=None)
+        self._history.record(
+            "install_started", version=descriptor.version, from_version=self.current_version,
+            source=(update_history.SOURCE_FORGEJO if descriptor.channel == CHANNEL_DEVELOPMENT
+                    else update_history.SOURCE_GITHUB))
         _emit(self._logger, "external_updater_started",
               f"External updater acknowledged update {descriptor.version}")
         try:
@@ -847,9 +898,14 @@ class UpdateManager:
         except Exception as exc:
             _emit(self._logger, "runtime_shutdown_request_failed", str(exc))
 
-    def _set_error(self, code, message, operation, result_record=None, timestamps=None):
+    def _set_error(self, code, message, operation, result_record=None, timestamps=None, host=None):
         occurred_at = utc_now()
         error = {"code": code, "message": message, "operation": operation, "at": occurred_at}
+        if isinstance(host, str) and host:
+            # Which address failed (api.github.com, github.com, the GitHub
+            # file host or Forgejo): shown with the error and sent to the
+            # other PC with the update state.
+            error["host"] = host[:253]
         changes = {
             "last_error": error,
             "last_update_result": result_record or {
@@ -1163,6 +1219,16 @@ class UpdateManager:
             return value["to_version"]
         return None
 
+    def _network_retry_delay(self):
+        delays = self._network_retry_delays
+        return delays[min(max(self._network_failures, 1), len(delays)) - 1]
+
+    def network_retry_remaining(self):
+        """Seconds until the automatic re-check after a network failure, else None."""
+        if self._network_failures <= 0 or self._last_check_failed_at is None:
+            return None
+        return max(0, round(self._last_check_failed_at + self._network_retry_delay() - time.monotonic()))
+
     def _periodic_check_due(self, snapshot):
         """Re-check after a channel switch and on both channels every interval.
 
@@ -1178,6 +1244,12 @@ class UpdateManager:
         if checked is not None and checked != channel:
             return True
         last = self._last_check_admitted
+        error = snapshot.get("last_error")
+        if (snapshot.get("state") == ERROR and self._network_failures > 0
+                and self._last_check_failed_at is not None and isinstance(error, dict)
+                and error.get("operation") == "check" and error.get("code") in NETWORK_RETRY_CODES
+                and time.monotonic() - self._last_check_failed_at >= self._network_retry_delay()):
+            return True
         if channel == CHANNEL_DEVELOPMENT:
             return last is None or time.monotonic() - last >= self._development_check_interval
         if last is None:

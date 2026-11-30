@@ -158,9 +158,14 @@ function Wait-FlowShiftPortsClosed {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         try {
+            # Only sockets of a living process count: TIME_WAIT entries of the
+            # closed links (owner 0/4) stay for about two minutes and do not
+            # mean FlowShift still runs (Viktor 30.11., install_flowshift.ps1).
             $open = @()
             foreach ($port in $Ports) {
-                $open += Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue
+                $open += @(Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue | Where-Object {
+                    [int]$_.OwningProcess -gt 4 -and @('TimeWait', 'Closed', 'DeleteTCB') -notcontains [string]$_.State
+                })
             }
             if (-not $open) { return $true }
         } catch {

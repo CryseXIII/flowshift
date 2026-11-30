@@ -296,6 +296,70 @@ class PeerUpdateTwoInstances(unittest.TestCase):
         self.assertEqual(ctrl.snapshot()["declined_offer"]["version"], HIGH)
         self.assertEqual(self.sender.requests, [])
 
+    # ── update history on both PCs (Viktor 30.11.) ──
+    def test_both_pcs_record_offer_transfer_and_install_with_source(self):
+        import update_history
+        receiver_history = update_history.UpdateHistory(self.data_dir)
+        receiver_history.reconcile_start(LOW)
+        sender_history = update_history.UpdateHistory(self.base / "sender-data")
+        self.settings["from_peers"]["policy"] = "install"
+        self.reports = []
+        monitor = pu.PeerUpdateMonitor(HIGH, local_name="BOOK-Viktor", history=sender_history)
+        link = f"device:{RECEIVER_ID}"
+        monitor.on_link(link, "LAPTOP", LOW)
+        monitor.on_offer_sent(link, "LAPTOP", HIGH)
+
+        def report(identity, msg):
+            monitor.on_status(link, "LAPTOP", json.loads(json.dumps(msg)))
+        ctrl = self.controller(report=report, history=receiver_history)
+        self.assertEqual(ctrl.on_offer(f"device:{SENDER_ID}", self.peer(), self.offer()), "accepted")
+        self.assertTrue(self.shutdown.wait(30), self.lines)
+        events = [(e["event"], e["version"], e["peer"], e["source"])
+                  for e in reversed(receiver_history.entries())]
+        self.assertEqual(events, [("first_seen", LOW, None, None),
+                                  ("offer_received", HIGH, "Viktor-PC", "peer"),
+                                  ("transferred", HIGH, "Viktor-PC", "peer"),
+                                  ("install_started", HIGH, "Viktor-PC", "peer")])
+        # The receiver restarts with the new version: installed from the other PC.
+        after = update_history.UpdateHistory(self.data_dir)
+        self.assertEqual([e["event"] for e in after.reconcile_start(HIGH)], ["installed"])
+        last = after.last_installed()
+        self.assertEqual((last["version"], last["from_version"], last["source"], last["peer"]),
+                         (HIGH, LOW, "peer", "Viktor-PC"))
+        self.assertEqual(last["source_label"], "the other PC Viktor-PC")
+        # The sender: offered, transferred, and installed once LAPTOP is back.
+        monitor.on_unlink(link)
+        monitor.on_link(link, "LAPTOP", HIGH)
+        sent = [(e["event"], e["version"], e["peer"]) for e in reversed(sender_history.entries())]
+        self.assertEqual(sent[0], ("offered", HIGH, "LAPTOP"))
+        self.assertIn(("peer_transferred", HIGH, "LAPTOP"), sent)
+        self.assertEqual(sent[-1], ("peer_installed", HIGH, "LAPTOP"))
+        self.assertIn("LAPTOP runs FlowShift", sender_history.entries()[0]["text"])
+
+    def test_declined_offer_is_in_the_history_of_both_pcs_once(self):
+        import update_history
+        receiver_history = update_history.UpdateHistory(self.data_dir)
+        sender_history = update_history.UpdateHistory(self.base / "sender-data")
+        self.reports = []
+        monitor = pu.PeerUpdateMonitor(HIGH, local_name="BOOK-Viktor", history=sender_history)
+        link = f"device:{RECEIVER_ID}"
+        monitor.on_link(link, "LAPTOP", LOW)
+        monitor.on_offer_sent(link, "LAPTOP", HIGH)
+
+        def report(identity, msg):
+            monitor.on_status(link, "LAPTOP", json.loads(json.dumps(msg)))
+        ctrl = self.controller(report=report, history=receiver_history,
+                               pairing_hint=lambda identity: pu.PAIRING_ADDRESS_ENTRY)
+        for _ in range(3):  # every new link offers again
+            self.assertEqual(ctrl.on_offer(f"device:{SENDER_ID}", None, self.offer()), "not_paired")
+            monitor.on_offer_sent(link, "LAPTOP", HIGH)
+        here = [(e["event"], e["code"]) for e in receiver_history.entries()]
+        self.assertEqual(here, [("declined", "not_paired")])
+        self.assertIn("not in this PC's device list", receiver_history.entries()[0]["text"])
+        there = [(e["event"], e["code"]) for e in reversed(sender_history.entries())]
+        self.assertEqual(there, [("offered", None), ("peer_declined", "not_paired")])
+        self.assertIn("knows BOOK-Viktor only by its address", sender_history.entries()[0]["reason"])
+
     def test_notify_answer_says_it_waits_for_a_click_there(self):
         ctrl = self.wired()
         self.assertEqual(ctrl.on_offer(f"device:{SENDER_ID}", self.peer(), self.offer()), "accepted")

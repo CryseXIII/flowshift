@@ -53,6 +53,8 @@ RELEASE_TEST_MODULES = (
     "test_version_config", "test_webgui_health", "test_usb_package", "test_install_lock",
     # Old installed states (from 0.7.1-dev.6 on) must read and take this release.
     "test_update_old_clients",
+    # Update history, network failure kinds and the installer's stop sequence (0.7.9).
+    "test_update_history", "test_install_stop",
 )
 _STABLE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 

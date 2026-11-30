@@ -50,6 +50,7 @@ import autostart
 import wheel_gesture as wg
 import update_credentials
 import update_diagnosis
+import update_history
 import update_handoff
 import usb_package
 import peer_update
@@ -2639,6 +2640,18 @@ def _critical_update_readiness():
     return all(health.get(name, {}).get("alive") is True for name in CRITICAL_WORKERS)
 
 
+_update_history = None
+
+
+def _get_update_history():
+    """One update history per process, shared by the update manager and the
+    update over the connection (update_history.py, Viktor 30.11.)."""
+    global _update_history
+    if _update_history is None:
+        _update_history = update_history.UpdateHistory(_resolve_update_data_dir())
+    return _update_history
+
+
 def _init_update_manager():
     global _update_manager
     if _update_manager is not None:
@@ -2660,6 +2673,7 @@ def _init_update_manager():
             istate.config.get("updates"))["channel"],
         token_provider=update_credentials.token_provider(_update_credentials),
         elevation_check=update_handoff.is_elevated,
+        history=_get_update_history(),
     )
     log("INFO", f"update manager initialized state={_update_manager.snapshot()['state']} "
                 f"data_dir={data_dir}")
@@ -2764,6 +2778,7 @@ def _init_peer_update():
         log=log,
         on_change=lambda: _update_status_event(None),
         local_name=_local_device_label,
+        history=_get_update_history(),
     )
     data_dir = _resolve_update_data_dir()
     development = is_development_mode(_update_runtime_root())
@@ -2790,6 +2805,7 @@ def _init_peer_update():
         log=log,
         status_callback=lambda: _update_status_event(None),
         development_mode=development,
+        history=_get_update_history(),
     )
     return _peer_update
 
