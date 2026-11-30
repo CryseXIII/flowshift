@@ -93,6 +93,14 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   einen neuen Eintrag anzulegen; „Set“ legt wie bisher die Dateien selbst
   hinein. Voller Pfad und Ordnerpfad gibt es nur für Dateien, die auf diesem
   PC kopiert wurden.
+  Unter Settings > Clipboard sind zwei Schalter getrennt: „Share clipboard
+  while connected“ (das aktuell Kopierte und jede neue Kopie) und „Sync
+  clipboard history on connect“ (ältere Einträge, die der andere PC noch
+  nicht hat). Der Verlaufsabgleich läuft im Hintergrund in kleinen Portionen
+  (höchstens 4 Einträge / 2 MiB), pausiert, solange ein PC gesteuert wird oder
+  die Vorschau läuft, versucht einen Eintrag höchstens dreimal mit wachsendem
+  Abstand und beendet nie die Steuerung; darunter steht, wie viel noch
+  aussteht.
   Dateikarten zeigen je Datei eine kleine Vorschau: Bilder als Miniatur,
   GIF/APNG/animiertes WebP bewegt (immer oder nur beim Überfahren,
   einstellbar), Videos mit Standbild und kurzer stummer Vorschau beim
