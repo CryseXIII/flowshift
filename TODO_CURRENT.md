@@ -19,7 +19,7 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
   `MANUAL_TEST_CHECKLIST.md` "Clipboard history sync does not slow down
   control". WebGUI test `SettingsPanel.test.jsx` (`historySyncText`) and
   `vite build` not run here.
-- `0.7.9-dev.1` (task `flowshift-verbindung-bricht-mit-vorschau-ab`:
+- Main is `0.7.9-dev.1` (task `flowshift-verbindung-bricht-mit-vorschau-ab`:
   input before clipboard before preview pictures on every link, preview parts
   dropped instead of queued, no more 1 s send limit; real adapter before VPN,
   other way at once after a broken link, control offered again; GDI capture of

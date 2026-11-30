@@ -8,8 +8,7 @@
   the switch, then `clipboard send failed: timed out`, the same transfers
   again and again, `forwarding deactivated (fail-safe)`). Built on the
   working tree of `flowshift-verbindung-bricht-mit-vorschau-ab`
-  (`0.7.9-dev.1`, below; not yet in main, its files are part of this branch
-  unchanged):
+  (`0.7.9-dev.1`, below; now in main, this branch builds on it):
   - Cause: `on_profile_activated` sent the manifest on every switch, inline
     on the switch path, and the receiver asked for every missing item in one
     `clipboard_request_items`; the sender streamed them all (1 MiB chunks)
