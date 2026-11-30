@@ -177,6 +177,10 @@ class TrayManualPeerEdgeTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(self.sent[-1][1]["type"], "edge_enter_ack")
         self.assertEqual(tray.istate.edge_session["target_identity"], f"device:{PC2_ID}")
+        # Where the pointer was put: the source sums its moves from there (diagnosis).
+        ack = self.sent[-1][1]
+        self.assertEqual(len(ack["entry_point"]), 2)
+        self.assertEqual(ack["target_screen"], tray.istate.edge_session["target_screen"])
 
     def test_pc2_still_refuses_another_pcs_address(self):
         tray = self.tray

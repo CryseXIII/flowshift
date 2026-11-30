@@ -274,7 +274,10 @@ Messages:
 - `edge_enter` source -> target, sent after the edge trigger and after the peer
   connection is ready.
 - `edge_enter_ack` target -> source, sent after the target cursor is positioned
-  and the session is accepted.
+  and the session is accepted. Since `0.7.9-dev.3` it carries `entry_point`
+  `[x, y]` (where the pointer was put) and `target_screen` (the target's
+  virtual screen); the source sums its sent moves from there
+  (`runtime_model.MoveTally`). Older sources ignore both.
 - `edge_enter_reject` target -> source, sent for invalid/busy/cursor errors
   (`error`: `invalid_target`, `invalid_edge`, `busy`, `set_cursor_failed`,
   `update_maintenance`). The source keeps the last one in `GET /api/status`
@@ -284,6 +287,28 @@ Messages:
   the WebGUI Event Log page with a plain-words sentence (see "Event Log"
   below).
 - `edge_return` target -> source, sent when the cursor crosses the return edge.
+  The target decides this with its real pointer (`GetCursorPos`), never with
+  an estimate. Since `0.7.9-dev.3` it carries `pointer` `[x, y]` (that real
+  position) and `target_screen`. Both PCs log the comparison (Viktor 30.11.):
+  the target `edge return <edge> at the real pointer: reported x,y, estimated
+  x,y, from N move(s) sum dx=.. dy=.., difference dx,dy px` (sum of the moves
+  it injected), the source `edge return from <PC>: ...` with the sum of the
+  moves it sent.
+
+Mouse moves (`input` `mousemove` `mode: relative`, `dx`/`dy` from the source's
+low-level hook, so after the source's own pointer speed and acceleration):
+since `0.7.9-dev.3` the target injects every relative move as an absolute
+position, its real pointer plus `dx`/`dy`, kept on the nearest monitor
+(`runtime_model.AbsoluteMoveTracker`, `absolute_from_pixel`). Before, it
+injected `MOUSEEVENTF_MOVE`, which Windows runs through the target's pointer
+speed and "Enhance pointer precision" a second time: fast moves went further
+than the hand did (Viktor 30.11.: the switch back came before the preview
+showed the pointer at the edge). The move now feels 1:1 like on the source.
+Within 0.1 s of its last move the tracker starts from the point it injected
+(Windows may not have moved the pointer there yet); after a pause, a
+`SetCursorPos` or without such a point from `GetCursorPos`. Without a known
+position the move stays relative. Programs that read raw relative mouse
+input (some games) see absolute moves on the target since then.
 - `edge_cancel` either direction, sent on disconnect/shutdown/manual cleanup.
 
 Behaviour:
@@ -370,7 +395,8 @@ secured pairing.
 
 Modules: `remote_preview` (settings, control messages, session lifecycle),
 `preview_capture` (stage 2: capture of the monitor with the mouse or the area
-around it, scaled to `max_width`, mouse arrow drawn in, JPEG quality 70, only
+around it, scaled to `max_width`, mouse arrow drawn in only for sources
+before `0.7.9-dev.3` (newer ones get `preview_cursor`), JPEG quality 70, only
 when the pixels changed), `preview_stream` (stage 3: parts, flow control,
 reassembly), `preview_window` (stage 4: the window). Runtime dependencies:
 Pillow (already in `requirements.txt`, installer and USB package) and the
@@ -378,7 +404,8 @@ Windows API through `ctypes`.
 
 ```json
 { "type": "preview_request", "session_id": "3f2a...", "fps": 15,
-  "max_width": 960, "monitor": "cursor", "cursor_crop": false }
+  "max_width": 960, "monitor": "cursor", "cursor_crop": false, "cursor_overlay": true }
+{ "type": "preview_cursor", "session_id": "3f2a...", "x": 960, "y": 1079 }
 { "type": "preview_accept", "session_id": "3f2a...", "fps": 15, "max_width": 960 }
 { "type": "preview_frame", "session_id": "3f2a...", "seq": 1, "part": 0, "parts": 2,
   "size": 61234, "crc": 3735928559, "width": 960, "height": 540, "data": "<base64>" }
@@ -410,6 +437,19 @@ Messages:
   (`CHUNK_BYTES`), so older versions take the new parts. `seq` counts
   pictures from 1, `crc` is CRC-32 of the whole JPEG. Each part is its own
   frame, so other messages go between the parts (sending order below).
+  Since `0.7.9-dev.3` every part carries `rect` `[left, top, width, height]`,
+  the captured area in the target's screen pixels (older receivers ignore it).
+- `preview_cursor` target -> source, since `0.7.9-dev.3`, only when the
+  request has `cursor_overlay: true` (sources since then always set it):
+  `{"x", "y"}`, the target's real mouse in screen pixels, sent apart from the
+  pictures on every move (up to 60 times a second, unchanged again after 1 s,
+  `preview_stream.CursorFeed`), ahead of picture parts on the link. The
+  pictures then leave the arrow out; the source lays a large white arrow over
+  the last picture at once, placed by its `rect` (`preview_window.cursor_point`),
+  and shows none while the mouse is outside that area. Before, the arrow was
+  only drawn into the picture and came with the next picture (Viktor 30.11.:
+  the preview showed the mouse in the middle while it was at the edge). An
+  older target ignores `cursor_overlay` and draws the arrow in as before.
 - `preview_ack` source -> target once a picture is complete and checked.
 - `preview_status` target -> source: `screen_locked` (sign-in or lock screen,
   Windows allows no picture), `capture_failed`, or `""` when pictures come
@@ -441,8 +481,8 @@ self-test names the way (`GDI, only this area` / `Pillow, all screens`).
 Sending order on a link (`link_sender.LinkWriter`, since `0.7.9-dev.1`,
 Viktor 29.11.): every link socket has one writer thread that writes whole
 frames only; the callers wait for their frame as before. Order: `input`,
-`fwd_*`, `edge_*` first, then protocol and answers (`preview_ack`, hello,
-update), then `clipboard_*`, then `preview_frame`. A picture part waiting
+`fwd_*`, `edge_*` first, then protocol and answers (`preview_ack`,
+`preview_cursor`, hello, update), then `clipboard_*`, then `preview_frame`. A picture part waiting
 longer than 0.5 s is dropped instead of queueing. The link socket's timeout
 (15 s) limits one frame; the read loop waits with `select` and no longer sets
 the socket timeout (before, its 1 s poll also limited `sendall` and cut large

@@ -8,8 +8,11 @@ shown with ``SW_SHOWNA``), so keyboard and mouse stay with the forwarding.
 
 All window work runs on the window's own thread and message loop, like the
 native command wheel (``overlay_native_wheel``). Other threads only hand over
-the newest picture (``frame``) or a sentence (``notice``); a picture that was
-not painted yet is replaced by the next one, so a slow paint never queues up.
+the newest picture (``frame``), the other PC's mouse (``cursor``) or a
+sentence (``notice``); a picture that was not painted yet is replaced by the
+next one, so a slow paint never queues up. The mouse is laid over the last
+picture as soon as it moves (``preview_cursor``), without waiting for the
+next picture.
 
 ``placement`` and ``caption`` are pure and unit-tested; the window itself
 needs Windows (``PreviewWindow`` raises ``OSError`` elsewhere).
@@ -78,11 +81,29 @@ def caption(peer_name, fps=None, notice=None):
     return text
 
 
-def compose(jpeg, width, height, title):
-    """Picture for the window: caption strip plus the scaled picture, BGRA bytes.
+def cursor_point(cursor, rect, width, height, caption=CAPTION_PX):
+    """Window pixel of the other PC's mouse, or ``None`` when it is not in the picture.
 
-    ``jpeg=None`` paints a dark field with only the caption (waiting, locked).
+    ``cursor`` is ``(x, y)`` in the other PC's screen pixels
+    (``preview_cursor``), ``rect`` the area the shown picture covers there,
+    ``width``/``height`` the window with its caption strip on top.
     """
+    if not cursor or not isinstance(rect, dict):
+        return None
+    rx, ry = cursor[0] - rect["left"], cursor[1] - rect["top"]
+    if not (0 <= rx < rect["width"] and 0 <= ry < rect["height"]):
+        return None
+    picture_h = max(1, height - caption)
+    return (int(rx * width / rect["width"]), caption + int(ry * picture_h / rect["height"]))
+
+
+# Arrow of the mouse laid over the picture: larger than the one Windows draws
+# in a scaled-down picture, white with a black edge, so it shows on any screen.
+POINTER_ARROW = [(0, 0), (0, 19), (5, 15), (8, 22), (11, 21), (8, 14), (14, 14)]
+
+
+def compose_canvas(jpeg, width, height, title):
+    """Caption strip plus the scaled picture as a Pillow image (without the mouse)."""
     from PIL import Image, ImageDraw  # noqa: PLC0415 - Pillow, runtime dependency
     canvas = Image.new("RGB", (width, height), (24, 28, 36))
     if jpeg:
@@ -92,7 +113,26 @@ def compose(jpeg, width, height, title):
     draw = ImageDraw.Draw(canvas)
     draw.rectangle((0, 0, width - 1, height - 1), outline=(90, 100, 120))
     draw.text((6, 4), title[:120], fill=(235, 240, 245))
+    return canvas
+
+
+def finish(canvas, pointer=None):
+    """BGRA bytes of ``canvas`` with the mouse arrow at window pixel ``pointer``."""
+    if pointer is not None:
+        from PIL import ImageDraw  # noqa: PLC0415 - Pillow, runtime dependency
+        canvas = canvas.copy()
+        x, y = pointer
+        ImageDraw.Draw(canvas).polygon([(x + dx, y + dy) for dx, dy in POINTER_ARROW],
+                                       fill=(255, 255, 255), outline=(0, 0, 0))
     return canvas.convert("RGBA").tobytes("raw", "BGRA")
+
+
+def compose(jpeg, width, height, title, pointer=None):
+    """Picture for the window: caption strip plus the scaled picture, BGRA bytes.
+
+    ``jpeg=None`` paints a dark field with only the caption (waiting, locked).
+    """
+    return finish(compose_canvas(jpeg, width, height, title), pointer)
 
 
 class PreviewWindow:
@@ -108,7 +148,11 @@ class PreviewWindow:
         self.last_error = ""
         self._lock = threading.Lock()
         self._pending = None       # newest (jpeg, title) not painted yet
+        self._cursor = None        # newest mouse position of the other PC (its pixels)
+        self._cursor_moved = False
         self._posted = False
+        self._canvas = None        # painted picture without the mouse (window thread)
+        self._rect = None          # area of the other screen the painted picture covers
         self._geometry = None      # (corner, width_px, area)
         self._box = None           # (x, y, w, h) on screen
         self._paint_done = threading.Condition(self._lock)
@@ -122,9 +166,12 @@ class PreviewWindow:
             raise self._error
 
     # ---- called from other threads ------------------------------------
-    def _post(self, item):
+    def _post(self, item=None, cursor=None):
         with self._lock:
-            self._pending = item
+            if item is not None:
+                self._pending = item
+            if cursor is not None:
+                self._cursor, self._cursor_moved = cursor, True
             if self._posted:
                 return
             self._posted = True
@@ -138,8 +185,13 @@ class PreviewWindow:
             self.last_error = ""
         self._post(("show", None, title, None))
 
-    def frame(self, jpeg, width, height, title):
-        self._post(("frame", jpeg, title, (width, height)))
+    def frame(self, jpeg, width, height, title, rect=None):
+        """Show a picture; ``rect`` (area on the other PC) lets ``cursor`` place the mouse on it."""
+        self._post(("frame", jpeg, title, (width, height), rect))
+
+    def cursor(self, x, y):
+        """The other PC's mouse moved: repaint the arrow at once, without waiting for a picture."""
+        self._post(cursor=(int(x), int(y)))
 
     def notice(self, title):
         self._post(("notice", None, title, None))
@@ -269,8 +321,11 @@ class PreviewWindow:
             if message == WM_APP_RUN:
                 with self._lock:
                     item, self._pending, self._posted = self._pending, None, False
+                    moved, self._cursor_moved = self._cursor_moved, False
                 if item is not None:
-                    self._apply(item)
+                    self._apply(item)      # paints the mouse too
+                elif moved:
+                    self._repaint_cursor()
                 return 0
             if message == WM_MOUSEACTIVATE:
                 return MA_NOACTIVATE
@@ -287,11 +342,31 @@ class PreviewWindow:
             return 0
         return self.user32.DefWindowProcW(hwnd, message, wparam, lparam)
 
+    def _pointer(self):
+        with self._lock:
+            cursor = self._cursor
+        if self._box is None:
+            return None
+        return cursor_point(cursor, self._rect, self._box[2], self._box[3])
+
+    def _repaint_cursor(self):
+        """Only the mouse moved: the cached picture with the arrow at its new place."""
+        if not self.visible or self._canvas is None or self._rect is None or self._box is None:
+            return
+        try:
+            x, y, w, h = self._box
+            self._paint(finish(self._canvas, self._pointer()), x, y, w, h)
+        except Exception as exc:
+            self.log("WARN", f"remote_preview window mouse paint failed: {exc!r}")
+
     def _apply(self, item):
-        kind, jpeg, title, size = item
+        kind, jpeg, title, size = item[:4]
         if kind == "hide":
             self.user32.ShowWindow(self.hwnd, SW_HIDE)
             self.visible = False
+            self._canvas = self._rect = None
+            with self._lock:
+                self._cursor = None
             return
         if kind in ("show", "notice") or self._box is None:
             picture_w, picture_h = size or (16, 9)
@@ -300,7 +375,11 @@ class PreviewWindow:
             self._place(*size, keep=True)
         try:
             x, y, w, h = self._box
-            self._paint(compose(jpeg, w, h, title), x, y, w, h)
+            self._canvas = compose_canvas(jpeg, w, h, title)
+            # Only a picture that names its area gets the separate mouse; an
+            # older PC draws the arrow into the picture itself.
+            self._rect = item[4] if kind == "frame" and len(item) > 4 else None
+            self._paint(finish(self._canvas, self._pointer()), x, y, w, h)
         except Exception as exc:
             with self._paint_done:
                 self.last_error = f"{exc.__class__.__name__}: {exc}"

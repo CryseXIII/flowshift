@@ -1638,9 +1638,23 @@ def execute_action(action, context=None, channel=action_handlers.CHANNEL_WEB_API
         _end_update_sensitive_work("overlay_action")
 
 
+# Received relative moves become absolute positions (rm.AbsoluteMoveTracker);
+# sums of the moves of the running control session on both sides, for the
+# line "estimated against reported" at the edge switch (Viktor 30.11.).
+_abs_move = rm.AbsoluteMoveTracker()
+_received_moves = rm.MoveTally()   # target: moves injected here
+_sent_moves = rm.MoveTally()       # source: moves sent to the controlled PC
+
+
+def _clamp_to_monitor(x, y):
+    """``(x, y)`` kept on the nearest monitor, as Windows keeps a real mouse."""
+    return rm.clamp_to_rect(x, y, _monitor_rect_at(x, y))
+
+
 def _set_cursor_pos(x, y):
     try:
         ok = bool(user32.SetCursorPos(int(x), int(y)))
+        _abs_move.reset()
         if not ok:
             log("ERROR", f"SetCursorPos failed for ({int(x)}, {int(y)}) err={kernel32.GetLastError()}")
         return ok
@@ -1853,7 +1867,10 @@ def _hold_edges_after_return(edges, reason, peer_label="", move_cursor=False):
             x, y = rm.point_moved_inward(pos[0], pos[1], near, max(distance, threshold + 1), spec,
                                          _monitor_rect_at(pos[0], pos[1]))
             if (x, y) != tuple(pos) and _set_cursor_pos(x, y):
-                log("DEBUG", f"edge return: pointer moved inwards {pos[0]},{pos[1]} -> {x},{y}")
+                # Not an edge return (that puts the pointer itself): control
+                # ended by hotkey, cancel or a lost link.
+                log("DEBUG", f"control ended ({reason}): pointer moved inwards "
+                             f"{pos[0]},{pos[1]} -> {x},{y}")
         if held:
             _edge_rearm.hold(held, time.monotonic(), reason, peer_label)
             log("DEBUG", f"edge rearm hold {','.join(held)} ({reason})")
@@ -2082,6 +2099,7 @@ def _start_source_edge_session_impl(source_exit_edge, target_peer, orthogonal_po
         istate._mouse_last_pos = _current_cursor_pos()
         istate.set_clip(True)
     istate.sent_tracker.clear()
+    _sent_moves.reset(result.get("entry_point"), result.get("target_screen"))
     _hook_mgr.start()
     _notify_fwd_state(target_identity, True)
     _clip_sync_on_activate(target_identity)
@@ -2180,10 +2198,15 @@ def _enter_target_edge_session_impl(msg, local_host=None):
         return False
     with istate.lock:
         istate.edge_session = session
+    _received_moves.reset((x, y), session["target_screen"])
+    # entry_point/target_screen: the source sums its moves from there (older
+    # sources ignore both).
     if not _send_edge_message(source_identity, {
         "type": "edge_enter_ack",
         "session_id": session_id,
         "ok": True,
+        "entry_point": [int(x), int(y)],
+        "target_screen": session["target_screen"],
     }):
         log("WARN", f"edge_enter_ack send failed for {session_id}; clearing target session")
         _clear_edge_session()
@@ -2231,6 +2254,9 @@ def _handle_edge_return(msg):
     edge = session.get("source_exit_edge") or "east"
     orth = clamp01(msg.get("orthogonal_position", session.get("orthogonal_position", 0.5)))
     inset = int(istate.config.get("display_layout", {}).get("inset_px", 24))
+    moves = _sent_moves.snapshot()
+    log("INFO", f"edge return from {session.get('target_display_name') or session.get('target_identity')}: "
+                + rm.edge_return_diagnosis(rm.point_or_none(msg.get("pointer")), moves["estimate"], moves))
     deactivate_forward("edge-return")   # also ends the remote preview (_preview_stop)
     x, y = edge_position_to_point(edge, orth, source_screen, inset)
     _set_cursor_pos(x, y)
@@ -3393,7 +3419,8 @@ _preview_window = None
 _preview_window_error = ""
 # Target side: the one stream this PC sends (one controlling PC at a time).
 _preview_out_lock = threading.Lock()
-_preview_out = {"identity": None, "conn": None, "session_id": None, "streamer": None, "name": ""}
+_preview_out = {"identity": None, "conn": None, "session_id": None, "streamer": None, "name": "",
+                "cursor": None}
 _preview_send_check = None   # cached (ok, text) of _preview_can_send
 
 
@@ -3654,7 +3681,10 @@ def _preview_out_stop(reason, identity=None, conn=None, session_id=None, notify=
                 return False
             streamer = _preview_out["streamer"]
             out = dict(_preview_out)
-            _preview_out.update(identity=None, conn=None, session_id=None, streamer=None, name="")
+            _preview_out.update(identity=None, conn=None, session_id=None, streamer=None, name="",
+                                cursor=None)
+        if out.get("cursor") is not None:
+            out["cursor"].stop()
         streamer.stop()
         if notify:
             try:
@@ -3679,9 +3709,15 @@ def _preview_out_start(identity, conn, name, session_id, fields):
     _preview_out_stop("replaced", identity=identity)
     settings = dict(_remote_preview_settings(), fps=fields["fps"], max_width=fields["max_width"],
                     monitor=fields["monitor"], cursor_crop=fields["cursor_crop"])
+    # A source since 0.7.9 lays the mouse over the picture itself
+    # (preview_cursor, sent apart and at once); older ones get it drawn in.
+    overlay = fields.get("cursor_overlay") is True
     capture = preview_capture.StreamCapture(
         settings, _monitor_rects, _cursor_pos, _monitor_rect_at,
-        desktop_locked=_input_desktop_locked, log=log)
+        desktop_locked=_input_desktop_locked, log=log,
+        cursor=None if overlay else preview_capture.draw_cursor)
+    feed = pstream.CursorFeed(session_id, _cursor_pos,
+                              lambda msg: _send_on_conn(identity, conn, msg), log=log) if overlay else None
     streamer = pstream.PreviewStreamer(
         session_id, settings["fps"], capture,
         lambda msg: _send_on_conn(identity, conn, msg), log=log,
@@ -3694,11 +3730,14 @@ def _preview_out_start(identity, conn, name, session_id, fields):
         return ""
     with _preview_out_lock:
         _preview_out.update(identity=identity, conn=conn, session_id=session_id,
-                            streamer=streamer, name=name)
+                            streamer=streamer, name=name, cursor=feed)
     streamer.start(thread_setup=_lower_thread_priority)
+    if feed is not None:
+        feed.start()
     log("INFO", f"remote_preview accepted for {name} session={session_id} fps={settings['fps']} "
                 f"max_width={settings['max_width']} monitor={settings['monitor']} "
-                f"cursor_crop={settings['cursor_crop']}")
+                f"cursor_crop={settings['cursor_crop']} "
+                f"mouse={'sent apart' if overlay else 'in the picture'}")
     web_api.publish_event({"type": "status_update"})
     return ""
 
@@ -3777,6 +3816,11 @@ def _handle_preview_message(identity, conn, name, msg, peer_meta):
             _preview_accepted(identity, name, session_id, fields)
         elif kind == pstream.PREVIEW_FRAME:
             _preview_frame(identity, conn, name, session_id, fields)
+        elif kind == pstream.PREVIEW_CURSOR:
+            # The other PC's real mouse, apart from the pictures: shown at once.
+            window = _preview_window
+            if window is not None and _preview_session.snapshot()["state"] == rprev.STREAMING:
+                window.cursor(fields["x"], fields["y"])
         elif kind == pstream.PREVIEW_STATUS:
             _preview_peer_status(name, fields["reason"])
         elif kind == rprev.PREVIEW_STOP:
@@ -3837,7 +3881,8 @@ def _preview_frame(identity, conn, name, session_id, fields):
     window = _preview_window
     if window is not None:
         window.frame(picture["jpeg"], picture["width"], picture["height"],
-                     _preview_title(name, fps=stats.snapshot()["fps"], notice=notice or None))
+                     _preview_title(name, fps=stats.snapshot()["fps"], notice=notice or None),
+                     rect=picture.get("rect"))
     if first:
         with _preview_lock:
             _preview_view["first"] = True
@@ -4148,6 +4193,7 @@ def _activate_forward_peer_impl(peer, source="hotkey"):
         istate._mouse_last_pos = _current_cursor_pos()
         istate.set_clip(True)
     istate.sent_tracker.clear()
+    _sent_moves.reset()   # by hotkey: where the other pointer starts is unknown
     _hook_mgr.start()
     log("INFO", f"forwarding activated -> {istate.active_peer_label} "
                 f"({istate.active_peer}) via {source}")
@@ -4508,9 +4554,19 @@ def inject(ev):
             inp.type = INPUT_MOUSE
             mi = MOUSEINPUT()
             if ev.get("mode") == "relative" or "dx" in ev or "dy" in ev:
-                mi.dx = int(ev.get("dx", 0))
-                mi.dy = int(ev.get("dy", 0))
-                mi.dwFlags = MOUSEEVENTF_MOVE
+                rdx, rdy = int(ev.get("dx", 0)), int(ev.get("dy", 0))
+                _received_moves.add(rdx, rdy)
+                # Absolute, not MOUSEEVENTF_MOVE: a relative move would get this
+                # PC's pointer acceleration on top of the controlling PC's own.
+                point = _abs_move.target(rdx, rdy, _current_cursor_pos(), _clamp_to_monitor)
+                if point is None:
+                    mi.dx, mi.dy = rdx, rdy
+                    mi.dwFlags = MOUSEEVENTF_MOVE
+                else:
+                    spec = get_virtual_screen_spec()
+                    mi.dx = rm.absolute_from_pixel(point[0], spec["left"], spec["width"])
+                    mi.dy = rm.absolute_from_pixel(point[1], spec["top"], spec["height"])
+                    mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | MOUSEEVENTF_VIRTUALDESK
             else:
                 target_screen = ev.get("target_screen") or get_virtual_screen_spec()
                 source_screen = ev.get("source_screen")
@@ -4527,7 +4583,7 @@ def inject(ev):
                 f"mode={ev.get('mode', 'absolute')} "
                 f"src_screen={format_screen_spec(ev.get('source_screen'))} "
                 f"tgt_screen={format_screen_spec(ev.get('target_screen') or get_virtual_screen_spec())} "
-                f"delta=({mi.dx},{mi.dy}) ok={ok}",
+                f"delta=({mi.dx},{mi.dy}) injected_absolute={bool(mi.dwFlags & MOUSEEVENTF_ABSOLUTE)} ok={ok}",
                 interval=0.25,
             )
         elif t == "mousedown":
@@ -5928,6 +5984,7 @@ def forward_loop():
             {"type": "mousemove", "mode": "relative", "dx": d[0], "dy": d[1]},
             identity, label)
         if ok:
+            _sent_moves.add(d[0], d[1])
             log_rate_limited("fwd-move", "DEBUG",
                              f"forward mousemove dx={d[0]} dy={d[1]} -> {label}", interval=0.5)
         return ok
@@ -7153,6 +7210,11 @@ def edge_watcher():
                 if (now >= target_cd and _cursor_at_edge(session.get("target_entry_edge"), x, y, spec, threshold)
                         and not _edge_held_back(session.get("target_entry_edge"), "return")):
                     orth = point_to_edge_position(session.get("target_entry_edge"), x, y, spec)
+                    moves = _received_moves.snapshot()
+                    # The decision uses the real pointer here (GetCursorPos);
+                    # the sum of the received moves is only the comparison.
+                    log("INFO", f"edge return {session.get('target_entry_edge')} at the real pointer: "
+                                + rm.edge_return_diagnosis((x, y), moves["estimate"], moves))
                     payload = {
                         "type": "edge_return",
                         "session_id": session.get("session_id"),
@@ -7160,6 +7222,8 @@ def edge_watcher():
                         "target_identity": session.get("target_identity"),
                         "return_edge": session.get("return_edge") or session.get("target_entry_edge"),
                         "orthogonal_position": orth,
+                        "pointer": [x, y],
+                        "target_screen": spec,
                     }
                     sent = _send_edge_message(session.get("source_identity"), payload)
                     if not sent:

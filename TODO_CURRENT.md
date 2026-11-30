@@ -10,7 +10,14 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- Branch is `0.7.9-dev.2` (task `flowshift-clipboard-abgleich-bremst-steuerung`,
+- Branch is `0.7.9-dev.3` (task `flowshift-zeiger-rueckkehr-zu-frueh`, on top
+  of main `0.7.9-dev.2`: the target injects received moves as absolute
+  positions from its real pointer, no second pointer acceleration; the
+  preview gets the target's mouse apart from the pictures (`preview_cursor`)
+  and lays it over the picture at once; log line "estimated against reported"
+  at every edge return). Open manual test with two PCs:
+  `MANUAL_TEST_CHECKLIST.md` "Controlled pointer where the preview shows it".
+- Main was `0.7.9-dev.2` (task `flowshift-clipboard-abgleich-bremst-steuerung`,
   on top of `0.7.9-dev.1`: clipboard history sync on connect in small
   portions in the background, paused while controlling or previewing, at most
   3 attempts with growing pause, own sender lane, 256 KiB chunks; separate

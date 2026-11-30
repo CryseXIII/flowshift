@@ -77,15 +77,21 @@ class _FakeWindow:
 
     def __init__(self):
         self.calls = []
+        self.rects = []
+        self.cursors = []
         self.painted = 0
         self.last_error = ""
 
     def show(self, corner, width_px, area, title):
         self.calls.append(("show", corner, width_px, title))
 
-    def frame(self, jpeg, width, height, title):
+    def frame(self, jpeg, width, height, title, rect=None):
         self.painted += 1
         self.calls.append(("frame", jpeg, width, height))
+        self.rects.append(rect)
+
+    def cursor(self, x, y):
+        self.cursors.append((x, y))
 
     def notice(self, title):
         self.calls.append(("notice", title))
@@ -150,7 +156,9 @@ class _FakePeer:
                 self.received.put(msg)
                 kind = msg.get("type")
                 if kind == "edge_enter":
-                    self.send({"type": "edge_enter_ack", "session_id": msg["session_id"], "ok": True})
+                    self.send({"type": "edge_enter_ack", "session_id": msg["session_id"], "ok": True,
+                               "entry_point": [24, 540],
+                               "target_screen": {"left": 0, "top": 0, "width": 1920, "height": 1080}})
                 elif kind == rp.PREVIEW_REQUEST and self.answer_requests:
                     self.send(rp.build_reject(msg["session_id"], rp.REASON_PAIRING_REQUIRED))
         except Exception:
@@ -213,8 +221,9 @@ class TrayRemotePreviewTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         # The target's screen: a new picture whenever the test bumps screen["n"].
+        self.capture_kwargs = []
         patcher = mock.patch.object(tray.preview_capture, "StreamCapture",
-                                    lambda *a, **k: self.fake_capture)
+                                    lambda *a, **k: (self.capture_kwargs.append(k), self.fake_capture)[1])
         patcher.start()
         self.addCleanup(patcher.stop)
         tray.istate.peers = {}
@@ -320,10 +329,15 @@ class TrayRemotePreviewTests(unittest.TestCase):
         session_id = self.switch_edge()
         self.wait_status(("rejected", "pairing_required"))
         self.assertEqual(len(peer.messages(rp.PREVIEW_REQUEST)), 1)
-        peer.send({"type": "edge_return", "session_id": session_id, "orthogonal_position": 0.5})
+        peer.send({"type": "edge_return", "session_id": session_id, "orthogonal_position": 0.5,
+                   "pointer": [24, 1079]})
         self.wait_status(("idle", ""))
         self.assertFalse(self.tray.istate.active)
         self.assertIsNone(self.tray._edge_session_active())
+        # Diagnosis: the real position of the other PC against the sum of the moves sent.
+        lines = [m for _l, m in self.logs if m.startswith("edge return from Peer:")]
+        self.assertEqual(lines, ["edge return from Peer: reported 24,1079, estimated 24,540, "
+                                 "from 0 move(s) sum dx=0 dy=0, difference 0,539 px"])
 
     def test_edge_switch_then_cancel_ends_in_idle(self):
         peer = self.connect()
@@ -384,6 +398,32 @@ class TrayRemotePreviewTests(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(len(peer.messages(ps.PREVIEW_ACK)), 2)
         self.assertEqual(len([c for c in self.window.calls if c[0] == "frame"]), 2)
+
+    def test_separate_mouse_is_shown_at_once_on_the_named_area(self):
+        peer = self.connect(answer_requests=False)
+        self.switch_hotkey()
+        request = wait_until(lambda: peer.messages(rp.PREVIEW_REQUEST))[0]
+        self.assertIs(request["cursor_overlay"], True)
+        session_id = request["session_id"]
+        peer.send(ps.build_accept(session_id, {}))
+        self.wait_status(("streaming", ""))
+        area = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+        for msg in ps.frame_messages(session_id, 1, b"p" * 100, 960, 540, rect=area):
+            peer.send(msg)
+        self.assertTrue(wait_until(lambda: self.window.rects))
+        self.assertEqual(self.window.rects, [area])
+        # The mouse comes apart from the pictures and goes straight to the window.
+        for x, y in ((960, 540), (960, 1079)):
+            peer.send(ps.build_cursor(session_id, x, y))
+        self.assertTrue(wait_until(lambda: len(self.window.cursors) == 2))
+        self.assertEqual(self.window.cursors, [(960, 540), (960, 1079)])
+        self.assertEqual(len([c for c in self.window.calls if c[0] == "frame"]), 1)
+        # Of a foreign session: not shown.
+        peer.send(ps.build_cursor("someone-else", 1, 1))
+        self.tray.deactivate_forward("return_local")
+        peer.send(ps.build_cursor(session_id, 5, 5))     # after the return: not shown either
+        time.sleep(0.2)
+        self.assertEqual(len(self.window.cursors), 2)
 
     def test_foreign_and_broken_pictures_are_not_shown(self):
         peer = self.connect(answer_requests=False)
@@ -564,6 +604,31 @@ class TrayRemotePreviewTests(unittest.TestCase):
         self.assertEqual(len(self.frames(peer)), count)
         self.assertTrue(any(m.startswith("remote_preview sending to Peer stopped (peer-stopped)")
                             for _l, m in self.logs))
+
+    def test_target_sends_the_mouse_apart_only_when_asked(self):
+        peer = self.connect()
+        session_id = self.start_stream(peer)
+        self.assertIsNone(self.capture_kwargs[-1]["cursor"])      # arrow left out of the pictures
+        cursors = wait_until(lambda: peer.messages(ps.PREVIEW_CURSOR))
+        self.assertEqual(cursors[0], ps.build_cursor(session_id, 10, 10))   # the real GetCursorPos
+        frame = wait_until(lambda: self.frames(peer))[0]
+        self.assertNotIn("rect", frame)      # the stand-in capture names no area
+        peer.send(rp.build_stop(session_id))
+        self.assertTrue(wait_until(lambda: self.tray._preview_out["streamer"] is None))
+        self.assertIsNone(self.tray._preview_out["cursor"])
+        count = len(peer.messages(ps.PREVIEW_CURSOR))
+        time.sleep(0.1)
+        self.assertLessEqual(len(peer.messages(ps.PREVIEW_CURSOR)), count + 1)
+        # An older source (no cursor_overlay): arrow drawn in, no preview_cursor.
+        old = rp.build_request("req-old", {"fps": 30})
+        del old["cursor_overlay"]
+        before = len(peer.messages(ps.PREVIEW_CURSOR))
+        peer.send(old)
+        self.assertTrue(wait_until(lambda: [m for m in peer.log if m.get("session_id") == "req-old"]))
+        self.assertIs(self.capture_kwargs[-1]["cursor"], self.tray.preview_capture.draw_cursor)
+        time.sleep(0.2)
+        self.assertEqual([m for m in peer.messages(ps.PREVIEW_CURSOR)[before:]
+                          if m["session_id"] == "req-old"], [])
 
     def test_target_stops_on_fwd_state_inactive_and_on_disconnect(self):
         peer = self.connect()
