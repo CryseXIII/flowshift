@@ -83,8 +83,19 @@ class WebGuiButtonsHaveNamesTest(unittest.TestCase):
         with open(os.path.join(WEBGUI_SRC, "components", "PeerUpdatePanel.jsx"), encoding="utf-8") as handle:
             source = handle.read()
         self.assertFalse('className="fas' in source, "PeerUpdatePanel still uses Font Awesome icons")
-        for text in ("Download", "Install", "Save"):
-            self.assertRegex(source, r"<ButtonIcon name=\"[a-z-]+\" />\s*" + text)
+        # Viktor 30.11.: one flow for all sources. The Download / Install
+        # buttons of an offer from a connected PC are the shared ones in
+        # SoftwareUpdateSection.jsx; its setting sits at the source in
+        # UpdateOverview.jsx and applies on change (no separate Save button).
+        with open(os.path.join(WEBGUI_SRC, "components", "SoftwareUpdateSection.jsx"), encoding="utf-8") as handle:
+            section = handle.read()
+        for text in ("Download", "Install"):
+            self.assertRegex(section, r"<ButtonIcon name=\"[a-z-]+\" />\s*\{[^}]*'" + text + "'\\}")
+        with open(os.path.join(WEBGUI_SRC, "components", "UpdateOverview.jsx"), encoding="utf-8") as handle:
+            overview = handle.read()
+        self.assertIn('data-testid="peer-update-policy"', overview)
+        self.assertIn('data-testid="peer-update-development"', overview)
+        self.assertIn("onSavePeerSetting(", overview)
 
 
 if __name__ == "__main__":

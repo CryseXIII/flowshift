@@ -232,7 +232,7 @@ Kill switch: **Ctrl+Alt+Shift+Win+F12** stops forwarding and quits the runtime.
 ## Updates and rollback
 
 The WebGUI Software Update section can notify, download automatically, or
-download and install automatically. Since `0.7.9-dev.3` (Viktor 30.11.) it
+download and install automatically. Since `0.7.9-dev.4` (Viktor 30.11.) it
 starts with one overview (`update_overview.py`, `GET /api/update/status`
 field `overview`, `UpdateOverview.jsx`):
 

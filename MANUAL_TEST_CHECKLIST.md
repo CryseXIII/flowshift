@@ -845,6 +845,29 @@ pictures) that the laptop does not have yet, WireGuard as it is at home.
       BOOK-Viktor, switch, paste on the laptop: it comes; older entries are
       not fetched on the switch (manifest line says `history_sync=off`).
 
+## Controlled pointer where the preview shows it (`0.7.9-dev.3`)
+
+BOOK-Viktor controls LAPTOP-K85O4NIN over the screen edge, both `0.7.9-dev.3`
+or newer, Remote Preview on on both, "Enhance pointer precision" left as it is
+on both PCs.
+
+- [ ] Switch to the laptop, move slowly towards its return edge: the arrow in
+      the preview window follows the hand at once (not only with the next
+      picture), large and white with a black edge; the switch back happens
+      only when the arrow in the preview has reached the edge.
+- [ ] Fast and slow moves on the laptop feel the same as on BOOK-Viktor
+      (no faster run-away on quick flicks); a drag of a window and a text
+      selection with the mouse work as before.
+- [ ] Event Log after the return: BOOK-Viktor `edge return from
+      LAPTOP-K85O4NIN: reported x,y, estimated x,y, from N move(s) ...,
+      difference a,b px`, the laptop `edge return <edge> at the real pointer:
+      ...`; the difference is a few pixels at most (more only when the laptop's
+      own mouse or touchpad moved in between).
+- [ ] Return by hotkey: Event Log `control ended (hotkey): pointer moved
+      inwards ...` (before: misleadingly `edge return: ...`).
+- [ ] Laptop still on an older version: the preview still shows the arrow
+      (drawn into the picture), the switch works as before.
+
 ## Remote preview with picture (`0.7.7-dev.1`, [Karte 833](http://kanban.thegoodhunter.vps/tasks/833))
 
 Two Windows PCs, A (controls) and B (is controlled), both `0.7.7-dev.1` or
@@ -863,7 +886,7 @@ its `100.x`/VPN address, e.g. from outside the house).
       `streaming from B`, `first picture from B: WxH`; B: `accepted for A`,
       `sending started`.
 - [ ] Move B's mouse and type on B (through A): the window follows (mouse
-      arrow drawn in), typing and mouse on B are not slower than with the
+      arrow laid over the picture since `0.7.9-dev.3`), typing and mouse on B are not slower than with the
       preview off. The window never takes the focus: keys still go to B, a
       click where the window is goes through to B / to the window below on A.
 - [ ] Leave B's screen still for 10 s: Settings on B shows the number of
@@ -1003,9 +1026,9 @@ device ID), A has the higher version. Details and the log lines:
       `packaging/test_release_packaging.ps1`, PowerShell parsing of
       `update_flowshift.ps1`.
 
-## Software Update overview: one list of sources, one flow (`0.7.9-dev.3`)
+## Software Update overview: one list of sources, one flow (`0.7.9-dev.4`)
 
-BOOK-Viktor (Development) and LAPTOP-K85O4NIN (Stable), both on `0.7.9-dev.3`
+BOOK-Viktor (Development) and LAPTOP-K85O4NIN (Stable), both on `0.7.9-dev.4`
 or newer, connected.
 
 - [ ] Settings > Software Update on BOOK-Viktor: "Installed on this PC" names

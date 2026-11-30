@@ -53,8 +53,26 @@ class MessageTests(unittest.TestCase):
         assembler = ps.FrameAssembler()
         results = [assembler.add(f) for f in _parsed(messages)]
         self.assertEqual(results[:2], [None, None])
-        self.assertEqual(results[2], {"seq": 7, "jpeg": jpeg, "width": 960, "height": 540})
+        # Without a captured area (an older sender): the arrow is in the picture.
+        self.assertEqual(results[2], {"seq": 7, "jpeg": jpeg, "width": 960, "height": 540, "rect": None})
         self.assertEqual(assembler.dropped, 0)
+
+    def test_picture_names_its_area_for_the_separate_mouse(self):
+        area = {"left": -1920, "top": 0, "width": 1920, "height": 1080}
+        messages = ps.frame_messages("s1", 3, b"j" * 100, 960, 540, rect=area)
+        self.assertEqual(messages[0]["rect"], [-1920, 0, 1920, 1080])
+        picture = ps.FrameAssembler().add(_parsed(messages)[0])
+        self.assertEqual(picture["rect"], area)
+        good = messages[0]
+        for bad in ([0, 0, 0, 10], [0, 0, 10], "0,0,10,10", [0, 0, 10, True], [ps.MAX_COORD + 1, 0, 1, 1]):
+            self.assertFalse(ps.parse_stream_message(dict(good, rect=bad))[0], bad)
+
+    def test_cursor_message(self):
+        msg = ps.build_cursor("s1", -100, 1079)
+        self.assertEqual(ps.parse_stream_message(msg),
+                         (True, {"type": ps.PREVIEW_CURSOR, "session_id": "s1", "x": -100, "y": 1079}))
+        for bad in (dict(msg, x="1"), dict(msg, y=None), dict(msg, x=True), dict(msg, y=ps.MAX_COORD + 1)):
+            self.assertFalse(ps.parse_stream_message(bad)[0], bad)
 
     def test_parser_refuses_bad_values(self):
         good = ps.frame_messages("s1", 1, b"x" * 10, 4, 3)[0]
@@ -337,6 +355,58 @@ class StreamerTests(unittest.TestCase):
         self.assertEqual(len(received), count)     # nothing after stop
         self.assertTrue(any(t.startswith("remote_preview sending ended session=s1 reason=stopped")
                             for _lv, t in self.logs))
+
+
+class CursorFeedTests(unittest.TestCase):
+    def test_sends_the_real_mouse_on_every_move_and_keeps_alive(self):
+        clock, sent = _Clock(), []
+        pos = {"p": (100, 200)}
+        feed = ps.CursorFeed("s1", lambda: pos["p"], sent.append, clock=clock)
+        self.assertEqual(feed.step(), "sent")
+        self.assertEqual(feed.step(), "same")
+        pos["p"] = (101, 205)
+        self.assertEqual(feed.step(), "sent")
+        clock.now += ps.CURSOR_KEEPALIVE + 0.1
+        self.assertEqual(feed.step(), "sent")      # unchanged, but again after the keepalive
+        self.assertEqual(sent, [ps.build_cursor("s1", 100, 200), ps.build_cursor("s1", 101, 205),
+                                ps.build_cursor("s1", 101, 205)])
+        pos["p"] = None
+        self.assertEqual(feed.step(), "none")
+
+    def test_dropped_waits_and_a_gone_link_stops(self):
+        from link_sender import Dropped
+        answers = [Dropped("busy"), None, ConnectionError("gone")]
+
+        def send(msg):
+            answer = answers.pop(0)
+            if answer is not None:
+                raise answer
+        pos = {"p": (1, 1)}
+        feed = ps.CursorFeed("s1", lambda: pos["p"], send, clock=_Clock())
+        self.assertEqual(feed.step(), "same")      # dropped: tried again next tick
+        self.assertEqual(feed.step(), "sent")
+        pos["p"] = (2, 2)
+        self.assertEqual(feed.step(), "stopped")
+        self.assertEqual(feed.step(), "stopped")
+
+    def test_thread_sends_quickly_and_stops(self):
+        sent = []
+        pos = {"p": (0, 0)}
+        feed = ps.CursorFeed("s1", lambda: pos["p"], sent.append)
+        feed.start()
+        try:
+            deadline = time.monotonic() + 2
+            while not sent and time.monotonic() < deadline:
+                time.sleep(0.005)
+            pos["p"] = (5, 5)
+            started = time.monotonic()
+            while sent[-1]["x"] != 5 and time.monotonic() < deadline:
+                time.sleep(0.002)
+            # A move is on its way within a few ticks of 1/60 s, not with the next picture.
+            self.assertLess(time.monotonic() - started, 0.2)
+        finally:
+            feed.stop()
+        self.assertFalse(feed._thread.is_alive())
 
 
 class ReceiveStatsTests(unittest.TestCase):

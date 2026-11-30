@@ -2,11 +2,11 @@
 
 ## Release state
 
-- Current version: `0.7.9-dev.3` (`v0.7.8` is published, LAPTOP-K85O4NIN
+- Current version: `0.7.9-dev.4` (`v0.7.8` is published, LAPTOP-K85O4NIN
   runs it since 29.11. 11:55; main goes on towards `v0.7.9`; main is at
-  `0.7.9-dev.2` from `flowshift-clipboard-abgleich-bremst-steuerung`, below;
-  the open branch of `flowshift-installieren-und-update-zweiter-pc` also
-  carries `0.7.9-dev.2`).
+  `0.7.9-dev.3` from `flowshift-zeiger-rueckkehr-zu-frueh`, below; the open
+  branch of `flowshift-installieren-und-update-zweiter-pc` carries
+  `0.7.9-dev.2`).
   Task `flowshift-update-seite-eine-uebersicht` (Viktor 30.11.: BOOK-Viktor on
   `0.7.8-dev.5` was offered `0.7.8` by the laptop and could not tell why that
   is newer; separate areas for GitHub/Forgejo and connected PCs):
@@ -44,9 +44,63 @@
     `docs/setup.md` say so.
   - Tests: `test_update_overview` (13), `test_web_api_updates` (overview in
     the status), `test_publish_github_release` (backport raises only
-    VERSION; merging it alone unblocks `plan`) green here. WebGUI tests and
+    VERSION; merging it alone unblocks `plan`), `test_webgui_button_names`
+    (peer Download/Install are the shared buttons of
+    `SoftwareUpdateSection.jsx`, setting at the source in
+    `UpdateOverview.jsx`) green here. WebGUI tests and
     `vite build` not run here (no `node_modules`).
-- Before: `0.7.9-dev.2` (in main). Task
+- Before: `0.7.9-dev.3` (in main). Task `flowshift-zeiger-rueckkehr-zu-frueh`
+  (Viktor 30.11.: controlling LAPTOP-K85O4NIN from BOOK-Viktor, the switch
+  back came while the preview still showed the pointer in the middle). Built
+  on main `0.7.9-dev.2`:
+  - Causes found in code: (a) the target injected every received relative
+    move as `MOUSEEVENTF_MOVE`; Windows runs that through the target's pointer
+    speed and "Enhance pointer precision" again, after the source's own
+    acceleration (the hook deltas are already accelerated): fast moves ran
+    ahead, the pointer was lower than the hand meant. (b) The preview drew the
+    arrow into the picture at capture time, so it came only with the next
+    picture (capture + JPEG + transfer, window of 2), small after scaling.
+    Not a cause: the edge decision already runs on the target with
+    `GetCursorPos`; coalescing keeps the sum; TCP loses nothing silently.
+    The four log lines `edge return: pointer moved inwards ...` were not edge
+    returns at all: that line came only from `deactivate_forward` with another
+    reason (hotkey, cancel, lost link); it now says `control ended (<reason>):
+    pointer moved inwards ...`.
+  - Target: `tray.inject` turns a relative move into an absolute position
+    (`rm.AbsoluteMoveTracker`: last injected point within 0.1 s, else
+    `GetCursorPos`; reset by `_set_cursor_pos`; `_clamp_to_monitor`), injected
+    with `MOUSEEVENTF_ABSOLUTE|VIRTUALDESK` and `rm.absolute_from_pixel`
+    (pixel centre; `normalize_absolute` can land one pixel off). Without a
+    position the move stays relative. Raw-input programs (games) on the target
+    now see absolute moves.
+  - Diagnosis: `rm.MoveTally` on both sides (`_received_moves` reset at
+    `edge_enter` with the entry point, `_sent_moves` at the edge start from
+    the new ack fields `entry_point`/`target_screen`, reset without start by
+    hotkey). `edge_return` carries `pointer`/`target_screen`; log lines
+    `edge return <edge> at the real pointer: reported .., estimated .., from N
+    move(s) sum .., difference .. px` (target) and `edge return from <PC>:
+    ...` (source), `rm.edge_return_diagnosis`.
+  - Preview: `preview_request.cursor_overlay` (true since now); such a target
+    leaves the arrow out (`StreamCapture(cursor=None)`), names the captured
+    area in every frame part (`rect`, also in the picture key) and runs
+    `preview_stream.CursorFeed` (`preview_cursor {x, y}` on every move, at most
+    60/s, keepalive 1 s, `PRIO_CONTROL`, stopped with the stream). The source
+    `PreviewWindow.cursor` repaints the cached picture with a larger arrow
+    (`preview_window.cursor_point`, `finish`) at once. Older targets: arrow in
+    the picture as before; older sources never get `preview_cursor`.
+  - Tests: new `test_pointer_position.py` (pixel round trip on every pixel
+    of 1920/1080/7680/2160/1366, tracker with a fixed clock, tally and
+    diagnosis line, productive `tray.inject` against an accelerating pointer
+    stand-in also with `GetCursorPos` one move behind: exact, the old relative
+    way > 300 px lower); `test_preview_stream` (rect, cursor message,
+    `CursorFeed`), `test_preview_window` (`cursor_point`, arrow; the Pillow
+    case skips without Pillow), `test_preview_capture`, `test_remote_preview`,
+    `test_tray_remote_preview` (mouse apart on both sides, old source, source
+    diagnosis line), `test_manual_peer_edge` (ack fields). No new file for
+    installer/packaging (only a test), no new setting or port.
+  - Open: `MANUAL_TEST_CHECKLIST.md` "Controlled pointer where the preview
+    shows it" on both PCs (needs Windows).
+- Previous: `0.7.9-dev.2`. Task
   `flowshift-clipboard-abgleich-bremst-steuerung` (Viktor 30.11., log of
   BOOK-Viktor 29.11. 12:14: dozens of `clipboard transfer sent` right after
   the switch, then `clipboard send failed: timed out`, the same transfers
