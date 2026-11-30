@@ -10,7 +10,7 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- Branch is `0.7.9-dev.4` (task `flowshift-installieren-und-update-zweiter-pc`:
+- Branch is `0.7.9-dev.5` (task `flowshift-installieren-und-update-zweiter-pc`:
   installer stops a running FlowShift in one run, GitHub check names the kind
   of failure and the host and re-checks by itself, update history with
   "Last installed" on both PCs). Open, only on Windows: one run of
@@ -20,14 +20,26 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
   update history; GitHub check errors", `docs/install_test_checklist.md` J2);
   PowerShell parse of `install_flowshift.ps1` on Windows; WebGUI tests
   `SoftwareUpdateSection.test.jsx` and `vite build` (not run here).
-- Main is `0.7.9-dev.3` (task `flowshift-zeiger-rueckkehr-zu-frueh`, on top
+- Main has `0.7.9-dev.4` (task `flowshift-kante-zurueck-bei-ungleicher-anordnung`):
+  the pointer a PC drives never starts a switch on the controlled PC; an edge
+  there that leads back brings the mouse home (`edge_home`, older controller:
+  `fwd_control request_deactivate`), control watchdog, arrangement hint with
+  "Mirror arrangement", Ctrl/touchpad input from remappers and driver helpers
+  forwarded, side buttons and sideways scroll. Open manual test with two PCs:
+  `MANUAL_TEST_CHECKLIST.md` "Test 9: Kante zurueck bei ungleicher
+  Anordnung, Strg und Touchpad". WebGUI test `ArrangementHints.test.jsx` and
+  `vite build` not run here. If the log line `hook input while forwarding`
+  shows no `wheel` while BOOK-Viktor scrolled with two fingers: the precision
+  touchpad does not deliver scrolling to the low-level hook; next step would
+  be Raw Input of the touchpad (HID digitizer) while forwarding.
+- Before that `0.7.9-dev.3` (task `flowshift-zeiger-rueckkehr-zu-frueh`, on top
   of main `0.7.9-dev.2`: the target injects received moves as absolute
   positions from its real pointer, no second pointer acceleration; the
   preview gets the target's mouse apart from the pictures (`preview_cursor`)
   and lays it over the picture at once; log line "estimated against reported"
   at every edge return). Open manual test with two PCs:
   `MANUAL_TEST_CHECKLIST.md` "Controlled pointer where the preview shows it".
-- Main was `0.7.9-dev.2` (task `flowshift-clipboard-abgleich-bremst-steuerung`,
+- Before that `0.7.9-dev.2` (task `flowshift-clipboard-abgleich-bremst-steuerung`,
   on top of `0.7.9-dev.1`: clipboard history sync on connect in small
   portions in the background, paused while controlling or previewing, at most
   3 attempts with growing pause, own sender lane, 256 KiB chunks; separate
@@ -36,7 +48,7 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
   `MANUAL_TEST_CHECKLIST.md` "Clipboard history sync does not slow down
   control". WebGUI test `SettingsPanel.test.jsx` (`historySyncText`) and
   `vite build` not run here.
-- `0.7.9-dev.1` (task `flowshift-verbindung-bricht-mit-vorschau-ab`:
+- Before that `0.7.9-dev.1` (task `flowshift-verbindung-bricht-mit-vorschau-ab`:
   input before clipboard before preview pictures on every link, preview parts
   dropped instead of queued, no more 1 s send limit; real adapter before VPN,
   other way at once after a broken link, control offered again; GDI capture of

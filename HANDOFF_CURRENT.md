@@ -2,9 +2,9 @@
 
 ## Release state
 
-- Current version: `0.7.9-dev.4` (`v0.7.8` is published, main goes on
-  towards `v0.7.9`; main stands at `0.7.9-dev.3` from
-  `flowshift-zeiger-rueckkehr-zu-frueh`, below). Task `flowshift-installieren-und-update-zweiter-pc`
+- Current version: `0.7.9-dev.5` (`v0.7.8` is published, main goes on
+  towards `v0.7.9`; built on main `0.7.9-dev.4` from
+  `flowshift-kante-zurueck-bei-ungleicher-anordnung`, below). Task `flowshift-installieren-und-update-zweiter-pc`
   (Viktor 30.11.: LAPTOP-K85O4NIN went from USB `0.7.1-dev.6` to `0.7.8` only
   after four manual runs of the install script; unclear whether the
   connection installed too; BOOK-Viktor's log 29.11. 11:55:16 "The last check
@@ -65,6 +65,70 @@
     kept a reference to `istate.config` that `_learn_peer_device` replaces
     with an updated copy; it now reads the current config (test only, the
     copy-on-write in the app is right).
+- Previous: `0.7.9-dev.4` (`v0.7.8` is published, LAPTOP-K85O4NIN
+  runs it since 29.11. 11:55; main goes on towards `v0.7.9`, raised with
+  `scripts/bump_dev_version.py`). Task
+  `flowshift-kante-zurueck-bei-ungleicher-anordnung` (Viktor 30.11. 06:23,
+  BOOK-Viktor `0.7.8-dev.5` has LAPTOP North, the laptop `0.7.8` has
+  BOOK-Viktor East). Built on main `0.7.9-dev.3`
+  (`flowshift-zeiger-rueckkehr-zu-frueh`, below):
+  - Dead state, confirmed in code: the laptop's edge watcher started its own
+    switch from the pointer BOOK-Viktor was driving (east -> BOOK-Viktor).
+    Its `edge_enter` came first; BOOK-Viktor accepted as target, then the
+    laptop's `fwd_control request_deactivate` made `deactivate_forward`
+    cancel that brand-new target session (it cancelled every session). The
+    `edge_cancel` reached the laptop before its own session existed, so the
+    laptop forwarded anyway (06:30:57/06:31:13 "device is forwarding to us"):
+    both sides "active", nobody at the laptop.
+  - New pure module `edge_handover.py`: `controlled_edge_decision` (entry
+    edge -> `edge_return`; edge leading to the controlling PC -> `edge_home`;
+    a person at this PC, own mouse moved < 0.5 s -> takeover; else nothing),
+    `incoming_enter_decision` (controller gets `edge_enter` from the PC it
+    drives: forwarded movement < 0.5 s -> home + reject `controlled_by_you`,
+    else takeover after stopping), `home_edge` (opposite of the exit edge),
+    `ControlWatchdog` (both forwarding 1.5 s, no usable link 2 s, hooks left
+    1.5 s -> local; target session without control 4 s -> cleared;
+    `edge_home` unanswered 1.5 s -> `fwd_control request_deactivate`; one
+    WARN line each), arrangement (`wire_edges`, `arrangement_mismatch`,
+    `mirror_layout`), `hook_origin` + `InputOriginStats`.
+  - `tray.py`: `edge_watcher` -> `_edge_watch_once(pos, now)` (testable),
+    `_controlled_edge_step`, `_send_edge_home`, `_come_home`,
+    `_handle_edge_home`, `_watchdog_tick`, `mirror_arrangement`;
+    `deactivate_forward` ends only an own source session (`_HOME_REASONS`
+    keep the placed pointer); `_start_source_edge_session_impl` asks the
+    controlling peer to stop BEFORE `edge_enter` and drops a session the
+    other side cancelled before the ack (`_note_edge_cancelled`);
+    `fwd_state active=false` releases keys injected here; hello carries
+    `display_edges`, `layout_info` on change; capabilities `edge_home`,
+    `input_extra_buttons`. `POST /api/display/mirror`, status
+    `peers[].arrangement`, `edge_switching.arrangement_mismatches`; WebGUI
+    `ArrangementHints.jsx` on Peers and Display Layout ("Mirror arrangement").
+  - Ctrl and touchpad: the hooks left every event with an injected flag
+    local, and the keyboard used the mouse bit values (`LLMHF_INJECTED` was
+    0x10). Keys from a remapper and touchpad input from a driver helper never
+    reached the other PC. Now only FlowShift's own signature (and touch/pen
+    promoted mouse) stays local (`hook_origin`). New: side buttons (wire
+    `button` 3/4) and `hwheel` (touchpad sideways scroll) to peers with
+    `input_extra_buttons` (else swallowed); `rm.mouse_button_input` validates
+    the button; modifiers re-read when the hooks start (`reset_mods`); the
+    always-on mouse hook reads `istate.active` without the lock (a click
+    must never wait for another thread: plausible cause of "moves but no
+    click", not proven). Not proven from the log which of these hit
+    BOOK-Viktor; `forwarding deactivated (...); hook input while forwarding:
+    ...` names it next time. Precision-touchpad two-finger scroll and
+    gestures may not reach a low-level hook at all (Windows sends them
+    through DirectManipulation): open in `TODO_CURRENT.md`.
+  - Installer `RequiredProgramFiles`, `packaging/build_release.ps1`,
+    `test_release_packaging.ps1` list `edge_handover.py`. No port, setting
+    or dependency.
+  - Tests: new `test_edge_handover.py` (decisions, watchdog, arrangement,
+    hook origin, both PCs as a small model with Viktor's arrangement),
+    `test_tray_edge_handover.py` (real `peer_handler` over a socket pair in
+    both roles: home, `controlled_by_you` after `fwd_state`, takeover order,
+    target session kept, watchdog, cancel before start, hooks with injected
+    Ctrl/touchpad, side buttons/hwheel, mirror). WebGUI
+    `ArrangementHints.test.jsx` and `vite build` not run here. Open:
+    `MANUAL_TEST_CHECKLIST.md` "Test 9".
 - Previous: `0.7.9-dev.3`. Task `flowshift-zeiger-rueckkehr-zu-frueh`
   (Viktor 30.11.: controlling LAPTOP-K85O4NIN from BOOK-Viktor, the switch
   back came while the preview still showed the pointer in the middle). Built
@@ -168,9 +232,7 @@
     all green except the two known Linux-only cases
     (`test_clipboard_object_store_v2`, `test_clipboard_streaming_v2`).
     No new file for the installer/packaging (only a test), no new setting key.
-- Previous: `0.7.9-dev.1` (`v0.7.8` is published, LAPTOP-K85O4NIN
-  runs it since 29.11. 11:55; main goes on towards `v0.7.9`, raised with
-  `scripts/bump_dev_version.py`). Task
+- Previous: `0.7.9-dev.1`, task
   `flowshift-verbindung-bricht-mit-vorschau-ab` (Viktor 29.11., log of
   BOOK-Viktor `0.7.8-dev.5`):
   - Cause of the breaks under preview load, confirmed in code: input,
@@ -2295,6 +2357,12 @@ release-workflow commands (CI runs CPython 3.14.6 / Node.js 24.18.1):
 - Stable publication: ready as one step (`scripts/publish_github_release.py`);
   waiting for Viktor's decision whether and when to publish, and whether a
   "pre-release" channel (GitHub prereleases) is wanted; see `TODO_CURRENT.md`.
+- Edge handover (`0.7.9-dev.4`): live check with two PCs open
+  (`MANUAL_TEST_CHECKLIST.md` "Test 9"). Known limits: a controlled PC
+  never chains a switch to a third PC over an edge (hotkey instead); a
+  person at the controlled PC is recognised only through the always-on
+  mouse hook (if it failed to install, the edge brings the controller home);
+  precision-touchpad scroll/gestures may not reach the hook.
 - Remote screen preview: all four stages exist since `0.7.7-dev.1`. Known
   limits: one controlling PC per target at a time (`preview_busy`); JPEG per
   picture (no video codec), so a constantly changing full screen needs several

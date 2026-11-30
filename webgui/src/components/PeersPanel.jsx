@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import * as api from '../api.js'
 import ButtonIcon from './ButtonIcon.jsx'
+import ArrangementHints from './ArrangementHints.jsx'
 
 const MOUSE_SMOOTH_OPTIONS = [
   { value: 2, label: 'Direct' },
@@ -311,6 +312,10 @@ export default function PeersPanel({ status, onUpdated }) {
           <i className="fas fa-shield-halved" /> {firewall.text}
         </p>
       )}
+
+      {/* ── A peer whose Display Layout does not mirror this PC's ── */}
+      <ArrangementHints mismatches={status?.edge_switching?.arrangement_mismatches}
+        onMirrored={async () => { if (onUpdated) await onUpdated() }} />
 
       {/* ── Configured Peers ── */}
       <div className="settings-group">

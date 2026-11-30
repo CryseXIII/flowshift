@@ -1858,6 +1858,20 @@ def make_api_handler():
                     else:
                         self._error("settings not available")
 
+                elif path == "/api/display/mirror":
+                    # Peers/Display hint: put the peer where its own arrangement
+                    # says this PC sits (edge_handover.mirror_layout).
+                    body = self._read_body()
+                    peer_ref = str(body.get("peer_identity") or "").strip()[:160]
+                    mirror = _r("mirror_arrangement")
+                    if not peer_ref:
+                        self._json({"ok": False, "error": "peer_identity_required"}, 400)
+                    elif mirror is None:
+                        self._error("settings not available")
+                    else:
+                        result = mirror(peer_ref)
+                        self._json(result, 200 if result.get("ok") else 400)
+
                 elif path == "/api/peers/add":
                     body = self._read_body()
                     name = body.get("name", "").strip()

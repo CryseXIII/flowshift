@@ -82,6 +82,21 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   Rückkehr per Hotkey rückt ein Zeiger an der Kante um diesen Abstand nach
   innen, auf seinem Bildschirm. Ein so zurückgehaltener Wechsel steht einmal
   im Event Log (`edge switch ... held back`)
+- Kantenübergabe ohne toten Zustand (`edge_handover.py`, `0.7.9-dev.4`): ein
+  ferngesteuerter PC startet an seinen Kanten nie selbst einen Wechsel. Führt
+  eine Kante dort laut seiner eigenen Anordnung zum steuernden PC, kommt die
+  Maus nach Hause (`edge_home`): Steuerung endet auf beiden Seiten, der Zeiger
+  steht am gegenüberliegenden Rand auf gleicher Höhe (raus nach Osten, rein im
+  Westen), Klicks und Tasten wirken sofort. Sitzt jemand am gesteuerten PC
+  (seine eigene Maus bewegt), wird der andere erst gestoppt, dann gewechselt.
+  Ein Wachhund schaltet nach 1,5 bis 2 s auf lokal zurück, wenn unklar ist,
+  wer steuert (`control watchdog: ...` im Event Log). Spiegelt die Anordnung
+  des anderen PCs die eigene nicht, zeigen Peers und Display Layout einen
+  Hinweis mit „Mirror arrangement“
+- Beim Steuern gehen auch Tasten eines Tasten-Umlegers (z. B. Strg) und
+  Touchpad-Eingaben eines Treiber-Helfers mit, dazu Maus-Seitentasten und
+  seitliches Scrollen; nur FlowShifts eigene Eingaben und Touchscreen/Stift
+  bleiben lokal
 - Die lokale Schnittstelle (`127.0.0.1:5000`) nimmt Änderungen (jedes POST
   und DELETE) nur von der eigenen WebGUI an: lokaler Host-Kopf, Herkunft der
   WebGUI, Inhaltstyp JSON. Eine fremde Webseite im Browser kann darüber weder
@@ -362,7 +377,7 @@ herunterladen und installieren), dazu zwei Kanäle:
   Problem in einfachen Worten. Settings → Software Update zeigt das im Kasten
   **Update state of the other PCs**; niemand muss mehr zum anderen PC laufen.
   Ältere PCs melden es nicht; ihre Zeile nennt dann nur ihre Version.
-- **Update-Verlauf und „Last installed“** (ab `0.7.9-dev.4`, Viktor 30.11.):
+- **Update-Verlauf und „Last installed“** (ab `0.7.9-dev.5`, Viktor 30.11.):
   Jeder PC führt `%ProgramData%\FlowShift\updates\update_history.json` (die
   letzten 200 Schritte) und zeigt unter Software Update **Last installed**
   (Version, wann, woher: GitHub, Forgejo, der andere PC mit Namen oder von
@@ -373,7 +388,7 @@ herunterladen und installieren), dazu zwei Kanäle:
   installiert. Wechselt die Version ohne einen dieser Schritte, steht beim
   nächsten Start „unknown source“ im Verlauf: kein stilles Installieren ohne
   Eintrag. Der andere PC sieht „Last installed there“ im Kasten oben.
-- **Genaue Fehlermeldung beim GitHub-Check** (ab `0.7.9-dev.4`): Der Check ruft
+- **Genaue Fehlermeldung beim GitHub-Check** (ab `0.7.9-dev.5`): Der Check ruft
   `api.github.com` (neuestes Release), dann `github.com` und die GitHub-Dateiablage
   (`release-assets.githubusercontent.com` bzw. `objects.githubusercontent.com`)
   für die Update-Beschreibung und das Setup auf. Ein Fehler nennt die Adresse
@@ -425,7 +440,7 @@ herunterladen und installieren), dazu zwei Kanäle:
   aktualisiert sich FlowShift erst bei der nächsten regulären Prüfung (15
   Minuten später); installiert man aus einem älteren Ordner, meldet der
   Installer die neuere Version.
-- **Installieren über ein laufendes FlowShift** (ab `0.7.9-dev.4`, Viktor
+- **Installieren über ein laufendes FlowShift** (ab `0.7.9-dev.5`, Viktor
   30.11.: über `0.7.1-dev.6` waren vier Läufe nötig): Ein Lauf genügt. Der
   Installer (auch Setup.exe) bittet FlowShift ums Beenden, stoppt die
   Autostart-Aufgabe, beendet danach jeden FlowShift-Prozess samt
@@ -604,6 +619,7 @@ Hotkey "Tablet Focus"
 | `src/python/preview_capture.py` | Pillow | **produktiv** – Aufnahme des Monitors mit der Maus (oder Ausschnitt), Mauspfeil nur für ältere Gegenstellen, aufgenommener Bereich, JPEG nur bei Änderung, Selbsttest |
 | `src/python/screen_grab.py` | ctypes, GDI `BitBlt`/`StretchBlt` | **produktiv** – schnelle Aufnahme nur des gewählten Bereichs, gleich in Zielgröße; Pillow `ImageGrab` nur als Rückfall |
 | `src/python/preview_stream.py` | Python (plattformunabhängig) | **produktiv** – Bildübertragung in 16-KiB-Teilen über die Peer-Verbindung, Flusskontrolle (2 Bilder unbestätigt), Bild verwerfen statt stauen, erreichte Bildrate, Zusammensetzen, Mausposition getrennt von den Bildern (`preview_cursor`), Loopback-Test |
+| `src/python/edge_handover.py` | Python (plattformunabhängig) | **produktiv** – Kantenübergabe: wer steuert wen, `edge_home`, Wachhund, Anordnungsabgleich und „Mirror arrangement“, Herkunft der Hook-Ereignisse |
 | `src/python/link_sender.py` | Python (plattformunabhängig) | **produktiv** – ein Schreib-Thread je Peer-Socket: Eingaben vor Antworten vor Clipboard vor Vorschau-Bildern, nur ganze Rahmen, Verbindung bei Schreibfehler sofort neu |
 | `src/python/preview_window.py` | ctypes, `UpdateLayeredWindow` | **produktiv** – Vorschaufenster auf dem steuernden PC: immer oben, nimmt nie den Fokus, Klicks gehen durch, Mauspfeil des anderen PCs sofort über dem Bild |
 | `src/python/action_handlers.py` | Python (plattformunabhängig) | **produktiv** – Handler-Tabelle mit Risikoklasse und zentrale Prüfstelle der Command-Wheel-Aktionen (Kanal `wheel_swipe`/`web_api`, nur vom Tray gesetzt) |
