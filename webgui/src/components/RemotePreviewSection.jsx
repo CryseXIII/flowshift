@@ -47,12 +47,18 @@ export function previewStateText(preview) {
     const r = preview.receiving
     if (preview.notice) return `Preview of ${peer} open: ${preview.notice}.`
     if (!r || !r.frames) return `Preview of ${peer} open, waiting for the first picture.`
-    return `Showing ${peer}: ${r.fps} pictures per second, ${r.kb_per_s} KB/s, ${r.frames} pictures so far.`
+    const set = preview.fps_set ? ` (${preview.fps_set} set)` : ''
+    return `Showing ${peer}: ${r.fps} pictures per second${set}, ${r.kb_per_s} KB/s, ${r.frames} pictures so far.`
   }
   if (preview.state === 'requested') return `Asked ${peer} for its picture, no answer yet.`
   if (preview.state === 'rejected') return `No preview: ${preview.reason_text || preview.reason}.`
   if (preview.sending) {
-    return `Sending this screen to ${preview.sending.peer}: ${preview.sending.sent} pictures, ${preview.sending.problem ? 'paused (screen locked or capture failed)' : 'running'}.`
+    const s = preview.sending
+    // Reached rate and capture time (Viktor 29.11.: 24 set, 2.7 reached).
+    const rate = typeof s.fps_actual === 'number'
+      ? `, ${s.fps_actual} of ${s.fps} pictures per second${typeof s.capture_ms === 'number' ? ` (one picture takes ${s.capture_ms} ms)` : ''}`
+      : ''
+    return `Sending this screen to ${s.peer}: ${s.sent} pictures${rate}, ${s.problem ? 'paused (screen locked or capture failed)' : 'running'}.`
   }
   return 'No preview open. It opens when you switch to a PC that offers it.'
 }

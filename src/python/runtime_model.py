@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import select
 import socket
 import struct
 import threading
@@ -1473,10 +1474,16 @@ class FramedReader:
     ``read_message(timeout)`` returns a decoded message, ``None`` on timeout
     (partial data is preserved across calls so the framing never desyncs), and
     raises ``ConnectionError`` when the socket is closed.
+
+    ``keep_timeout=True`` (peer links) waits with ``select`` and leaves the
+    socket's own timeout alone: Python's socket timeout also limits
+    ``sendall``, and a 1 s read poll cut large frames off in the middle on a
+    busy line (``link_sender``, Viktor 29.11.).
     """
 
-    def __init__(self, sock):
+    def __init__(self, sock, keep_timeout=False):
         self.sock = sock
+        self.keep_timeout = bool(keep_timeout)
         self._buf = bytearray()
 
     def _try_parse(self):
@@ -1495,10 +1502,20 @@ class FramedReader:
         msg = self._try_parse()
         if msg is not None:
             return msg
-        self.sock.settimeout(timeout)
+        if not self.keep_timeout:
+            self.sock.settimeout(timeout)
+        deadline = None if timeout is None else time.monotonic() + float(timeout)
         while True:
+            if self.keep_timeout:
+                remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+                try:
+                    ready, _w, _x = select.select([self.sock], [], [], remaining)
+                except (OSError, ValueError) as exc:
+                    raise ConnectionError(f"connection closed: {exc}") from exc
+                if not ready:
+                    return None
             try:
-                chunk = self.sock.recv(4096)
+                chunk = self.sock.recv(65536)
             except socket.timeout:
                 return None
             if not chunk:

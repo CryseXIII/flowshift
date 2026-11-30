@@ -223,9 +223,18 @@ REASON_REFUSED = "refused"
 REASON_UNREACHABLE = "unreachable"
 REASON_UNKNOWN_NAME = "unknown_name"
 REASON_CLOSED = "closed"
+REASON_BLOCKED = "blocked"
+REASON_ADDRESS_GONE = "address_gone"
 REASON_ERROR = "error"
 
 _UNREACHABLE = {errno.ENETUNREACH, errno.EHOSTUNREACH, 10051, 10065}
+# WSAEACCES: Windows (a filter of the Windows Filtering Platform) refused the
+# connection on this PC before anything was sent. BOOK-Viktor 29.11.: WLAN
+# "connection error" while WireGuard worked: a full tunnel with "Block
+# untunneled traffic" forbids every way outside the tunnel, also the LAN.
+_BLOCKED = {errno.EACCES, errno.EPERM, 10013}
+# WSAEADDRNOTAVAIL: the own address to send from is gone (adapter off, new address).
+_ADDRESS_GONE = {errno.EADDRNOTAVAIL, 10049}
 
 _REASON_TEXT = {
     # No firewall guess here: whether one is likely is said once per round,
@@ -235,6 +244,11 @@ _REASON_TEXT = {
     REASON_UNREACHABLE: "no way to this address from here (other network, VPN not connected)",
     REASON_UNKNOWN_NAME: "the name is unknown here",
     REASON_CLOSED: "the connection was closed right after it opened",
+    REASON_BLOCKED: ("Windows on this PC blocked the connection over this adapter before "
+                     "anything was sent (usually a VPN that blocks all traffic outside the "
+                     "tunnel, e.g. WireGuard with 'Block untunneled traffic', or a firewall "
+                     "rule of this PC)"),
+    REASON_ADDRESS_GONE: "this PC no longer has this address (adapter off or new address)",
     REASON_ERROR: "connection error",
 }
 
@@ -256,6 +270,10 @@ def reason_code(exc):
         return REASON_UNREACHABLE
     if isinstance(exc, OSError) and code in (errno.ETIMEDOUT, 10060):
         return REASON_TIMEOUT
+    if isinstance(exc, OSError) and code in _BLOCKED:
+        return REASON_BLOCKED
+    if isinstance(exc, OSError) and code in _ADDRESS_GONE:
+        return REASON_ADDRESS_GONE
     return REASON_ERROR
 
 

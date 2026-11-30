@@ -10,7 +10,16 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- Main is `0.7.8-dev.5` (task `flowshift-update-anderer-pc-von-hier`: every
+- Main is `0.7.9-dev.1` (task `flowshift-verbindung-bricht-mit-vorschau-ab`:
+  input before clipboard before preview pictures on every link, preview parts
+  dropped instead of queued, no more 1 s send limit; real adapter before VPN,
+  other way at once after a broken link, control offered again; GDI capture of
+  only the area in target size; reached frame rate in Settings > Remote
+  Preview). Open manual test with two PCs: `MANUAL_TEST_CHECKLIST.md` "Input
+  first under preview load; real adapter before VPN". WebGUI test
+  `RemotePreviewSection.test.jsx` and `vite build` not run here. If GDI is
+  still slow on a PC: DXGI Desktop Duplication as the next step.
+- `0.7.8-dev.5` (task `flowshift-update-anderer-pc-von-hier`: every
   update offer answered, "no answer" for old receivers, address entries
   confirm the device ID through their own address, "Always accept updates
   from <PC>" + "Install update on <PC> now", successful self-update no longer

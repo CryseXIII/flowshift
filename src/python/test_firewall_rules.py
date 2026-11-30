@@ -245,9 +245,10 @@ class SourceAddressTests(unittest.TestCase):
         self.assertEqual(route.bind_order("192.168.8.18", [self.WG, self.WLAN]),
                          ["192.168.8.127", "192.168.8.201"])
 
-    def test_preferred_way_of_the_search_answer_first(self):
+    def test_real_adapter_before_the_vpn_of_the_search_answer(self):
+        # Viktor 29.11.: the VPN only when there is no direct way.
         self.assertEqual(route.bind_order("192.168.8.18", [self.WLAN, self.WG], ["192.168.8.201"]),
-                         ["192.168.8.201", "192.168.8.127"])
+                         ["192.168.8.127", "192.168.8.201"])
         # A preferred address that is not (any longer) an own one is ignored.
         self.assertEqual(route.bind_order("192.168.8.18", [self.WLAN, self.WG], ["10.0.0.1"]),
                          ["192.168.8.127", "192.168.8.201"])
