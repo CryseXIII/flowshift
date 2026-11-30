@@ -188,8 +188,19 @@ check(draft.status == model.STATUS_NO_STABLE_RELEASE
 not_found = client.discover_stable_release("0.4.0", FakeTransport([response(404)]))
 check(not_found.status == model.STATUS_NO_STABLE_RELEASE and not_found.error_code == model.ERROR_NO_RELEASE,
       "404 is controlled no_release")
-rate_limited = client.discover_stable_release("0.4.0", FakeTransport([response(403)]))
-check(rate_limited.error_code == model.ERROR_RATE_LIMIT, "403 is controlled rate_limit")
+rate_limited = client.discover_stable_release("0.4.0", FakeTransport([response(
+    403, b'{"message": "API rate limit exceeded"}',
+    {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1764500400"})]))
+check(rate_limited.error_code == model.ERROR_RATE_LIMIT and rate_limited.host == "api.github.com"
+      and "60 checks per hour" in rate_limited.message and "UTC" in rate_limited.message,
+      "403 with X-RateLimit-Remaining 0 is rate_limit with host and reset time")
+too_many = client.discover_stable_release("0.4.0", FakeTransport([response(429)]))
+check(too_many.error_code == model.ERROR_RATE_LIMIT, "429 is rate_limit")
+forbidden = client.discover_stable_release("0.4.0", FakeTransport([response(
+    403, b"blocked", {"X-RateLimit-Remaining": "41"})]))
+check(forbidden.error_code == model.ERROR_HTTP and "HTTP 403" in forbidden.message
+      and "api.github.com" in forbidden.message,
+      "403 without exhausted limit is an access denial (proxy/filter), not a rate limit")
 server_error = client.discover_stable_release("0.4.0", FakeTransport([response(500)]))
 check(server_error.error_code == model.ERROR_SERVER, "5xx is controlled server_error")
 timed_out = client.discover_stable_release("0.4.0", FakeTransport([TimeoutError()]))
@@ -200,6 +211,75 @@ offline = client.discover_stable_release("0.4.0", FakeTransport([ConnectionError
 check(offline.error_code == model.ERROR_OFFLINE, "offline connection failure is controlled")
 transport_error = client.discover_stable_release("0.4.0", FakeTransport([OSError()]))
 check(transport_error.error_code == model.ERROR_TRANSPORT, "other transport failure is controlled")
+
+# Viktor 30.11.: the kind of network failure and the host, not only
+# "The connection to GitHub failed" (Pi-hole at home off on 28.11.).
+import ssl
+from urllib.error import URLError
+
+dns_no_answer = client.discover_stable_release("0.4.0", FakeTransport([
+    URLError(socket.gaierror(11002, "getaddrinfo failed"))]))
+check(dns_no_answer.error_code == model.ERROR_DNS and dns_no_answer.host == "api.github.com"
+      and "did not answer" in dns_no_answer.message and "Pi-hole" in dns_no_answer.message,
+      "DNS server without answer (WSATRY_AGAIN) names api.github.com and the Pi-hole")
+dns_unknown = client.discover_stable_release("0.4.0", FakeTransport([
+    URLError(socket.gaierror(11001, "getaddrinfo failed"))]))
+check(dns_unknown.error_code == model.ERROR_DNS and "could not be found" in dns_unknown.message,
+      "unknown host (WSAHOST_NOT_FOUND) is a DNS failure")
+cert = ssl.SSLCertVerificationError(1, "certificate verify failed")
+cert.verify_message = "unable to get local issuer certificate"
+tls_inspected = client.discover_stable_release("0.4.0", FakeTransport([URLError(cert)]))
+check(tls_inspected.error_code == model.ERROR_TLS and "not trusted" in tls_inspected.message
+      and "local issuer" in tls_inspected.message and tls_inspected.host == "api.github.com",
+      "certificate failure (HTTPS inspection) is tls_error with the host")
+handshake = client.discover_stable_release("0.4.0", FakeTransport([ssl.SSLError(1, "handshake failure")]))
+check(handshake.error_code == model.ERROR_TLS, "TLS handshake failure is tls_error")
+
+
+class BlockedTransport(FakeTransport):
+    """Pi-hole answers 0.0.0.0: Windows connect fails with WSAEADDRNOTAVAIL."""
+
+    def __init__(self, outcomes, addresses):
+        super().__init__(outcomes)
+        self.resolved = []
+        self.addresses = addresses
+
+    def resolver(self, host, port, family, kind):
+        self.resolved.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port)) for address in self.addresses]
+
+
+not_available = OSError(10049, "The requested address is not valid in its context")
+not_available.winerror = 10049
+blocked_transport = BlockedTransport([URLError(not_available)], ["0.0.0.0"])
+blocked = client.discover_stable_release("0.4.0", blocked_transport)
+check(blocked.error_code == model.ERROR_DNS_BLOCKED and blocked_transport.resolved == ["api.github.com"]
+      and "0.0.0.0" in blocked.message and "Pi-hole" in blocked.message,
+      "connect to 0.0.0.0 (DNS filter answer) is dns_blocked after one resolve of the host")
+refused_transport = BlockedTransport([URLError(ConnectionRefusedError(10061, "refused"))], ["140.82.121.6"])
+refused = client.discover_stable_release("0.4.0", refused_transport)
+check(refused.error_code == model.ERROR_OFFLINE and "refused" in refused.message,
+      "refused connection to a real GitHub address stays offline, not dns_blocked")
+proxy = client.discover_stable_release("0.4.0", FakeTransport([
+    URLError(OSError("Tunnel connection failed: 407 Proxy Authentication Required"))]))
+check(proxy.error_code == model.ERROR_PROXY, "proxy tunnel failure is proxy_error")
+reset = client.discover_stable_release("0.4.0", FakeTransport([ConnectionResetError(10054, "reset")]))
+check(reset.error_code == model.ERROR_TRANSPORT and "cut off" in reset.message,
+      "reset connection is a transport failure with the reason")
+timed_out_host = client.discover_stable_release("0.4.0", FakeTransport([URLError(socket.timeout("timed out"))]))
+check(timed_out_host.error_code == model.ERROR_TIMEOUT and "within 10 s" in timed_out_host.message,
+      "timeout names the host and the time limit")
+manifest_dns = client.discover_stable_release("0.4.0", FakeTransport([
+    response(200, release_payload()), URLError(socket.gaierror(11001, "getaddrinfo failed"))]))
+check(manifest_dns.error_code == model.ERROR_DNS and manifest_dns.host == "github.com",
+      "failure of the second request (update description) names github.com, not api.github.com")
+asset_host = client.discover_stable_release("0.4.0", FakeTransport([
+    response(200, release_payload()),
+    response(302, b"", {"Location": "https://release-assets.githubusercontent.com/x/flowshift-update.json"}),
+    URLError(socket.timeout("timed out"))]))
+check(asset_host.error_code == model.ERROR_TIMEOUT
+      and asset_host.host == "release-assets.githubusercontent.com",
+      "failure after the redirect names the GitHub file host")
 malformed_release = client.discover_stable_release("0.4.0", FakeTransport([response(200, b"{broken")]))
 check(malformed_release.error_code == model.ERROR_MALFORMED_JSON, "malformed release JSON is controlled")
 oversized_api = client.discover_stable_release(

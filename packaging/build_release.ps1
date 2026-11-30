@@ -168,6 +168,7 @@ $pythonFiles = @(
     'update_credentials.py',
     'update_diagnosis.py',
     'update_overview.py',
+    'update_history.py',
     'update_download.py',
     'update_handoff.py',
     'update_manager.py',

@@ -83,6 +83,7 @@ try {
         'src\python\update_credentials.py',
         'src\python\update_diagnosis.py',
         'src\python\update_overview.py',
+        'src\python\update_history.py',
         'src\python\usb_package.py',
         'src\python\peer_update.py',
         'src\python\peer_discovery.py',

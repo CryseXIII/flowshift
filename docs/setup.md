@@ -232,7 +232,7 @@ Kill switch: **Ctrl+Alt+Shift+Win+F12** stops forwarding and quits the runtime.
 ## Updates and rollback
 
 The WebGUI Software Update section can notify, download automatically, or
-download and install automatically. Since `0.7.9-dev.5` (Viktor 30.11.) it
+download and install automatically. Since `0.7.9-dev.6` (Viktor 30.11.) it
 starts with one overview (`update_overview.py`, `GET /api/update/status`
 field `overview`, `UpdateOverview.jsx`):
 
@@ -365,6 +365,26 @@ version, and stays on Development afterwards.
   administrator rights ..."). Software Update shows it in the box "Update
   state of the other PCs", so nobody has to walk to the other PC. Older PCs
   do not report it; their row says which version they run.
+- **Update history and "Last installed"** (from `0.7.9-dev.5`): every PC keeps
+  `%ProgramData%\FlowShift\updates\update_history.json` (last 200 steps,
+  `src/python/update_history.py`) and Software Update shows "Last installed"
+  (version, time, source: GitHub, Forgejo, the other PC by name, or by hand
+  with Setup.exe, the install script or a USB package) and the list "Update
+  history" (offer received or declined with the reason, transferred, install
+  started, installed, failed; on the sending PC offered, declined by the other
+  PC, transferred, installed there). A version change without any of these
+  steps is recorded at the next start as "unknown source".
+- **Kind and address of a failed GitHub check** (from `0.7.9-dev.5`): the check
+  calls `api.github.com` (latest release), then `github.com` and the GitHub
+  file host (`release-assets.githubusercontent.com` /
+  `objects.githubusercontent.com`) for `flowshift-update.json`; the download
+  takes the same way for `FlowShift-Setup.exe`. The error names the address
+  and the kind (`dns_error` DNS server did not answer or does not know the
+  name, `dns_blocked` the name resolves to `0.0.0.0` behind a DNS filter such
+  as Pi-hole, `tls_error`, `timeout`, `offline`, `proxy_error`,
+  `transport_error`, `rate_limit` with the time GitHub frees the 60 requests
+  per hour again, `http_error`, `server_error`). After a network failure the
+  check repeats by itself after 2, 5, 15 and 30 minutes, then every hour.
 - Channel **Development** follows branch `main` of `private-platform/flowshift`
   in the own Forgejo (`http://forgejo.thegoodhunter.vps`, own network or VPN
   only). There is no package build: FlowShift reads the newest `main` commit

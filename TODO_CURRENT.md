@@ -10,7 +10,7 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- `0.7.9-dev.5` (task `flowshift-update-seite-eine-uebersicht`, Viktor
+- `0.7.9-dev.6` (task `flowshift-update-seite-eine-uebersicht`, Viktor
   30.11.): Software Update starts with one overview (installed version in
   plain words, GitHub, Forgejo and connected PCs side by side with offer,
   newer-or-not and why, last check, last error, setting at the source) and
@@ -20,13 +20,23 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
   tests `SoftwareUpdateSection.test.jsx`, `PeerUpdatePanel.test.jsx` and
   `vite build` (not run here); `MANUAL_TEST_CHECKLIST.md` "Software Update
   overview" on both PCs. Overlap with `flowshift-installieren-und-update-zweiter-pc`
-  (branch at `0.7.9-dev.2`, not merged): its `update_history.py` feeds
+  (main `0.7.9-dev.5`, merged in): its `update_history.py` feeds
   "Last installed" and "Update history" of the overview (fields
-  `last_installed`, `history`); when merging, keep the overview and drop
-  that branch's extra "Last installed" cell of the removed summary grid and
-  its own history `<details>` in `SoftwareUpdateSection.jsx`. Still open
-  there: record every check (event for each GitHub/Forgejo check with its
-  result) in `update_history.py`, so the history lists checks too.
+  `last_installed`, `history`); its extra "Last installed" cell and own
+  history `<details>` in `SoftwareUpdateSection.jsx` were dropped in the
+  merge. Still open: record every check (event for each GitHub/Forgejo
+  check with its result) in `update_history.py`, so the history lists
+  checks too.
+- Main has `0.7.9-dev.5` (task `flowshift-installieren-und-update-zweiter-pc`:
+  installer stops a running FlowShift in one run, GitHub check names the kind
+  of failure and the host and re-checks by itself, update history with
+  "Last installed" on both PCs). Open, only on Windows: one run of
+  `install_flowshift.bat` over the running version on LAPTOP-K85O4NIN while
+  linked to BOOK-Viktor, and Check, Download, Install over Stable at the next
+  publication (`MANUAL_TEST_CHECKLIST.md` "Install over a running FlowShift;
+  update history; GitHub check errors", `docs/install_test_checklist.md` J2);
+  PowerShell parse of `install_flowshift.ps1` on Windows; WebGUI tests
+  `SoftwareUpdateSection.test.jsx` and `vite build` (not run here).
 - Main has `0.7.9-dev.4` (task `flowshift-kante-zurueck-bei-ungleicher-anordnung`):
   the pointer a PC drives never starts a switch on the controlled PC; an edge
   there that leads back brings the mouse home (`edge_home`, older controller:
