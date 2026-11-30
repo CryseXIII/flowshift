@@ -61,7 +61,14 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   Knopf „Set up firewall“ (Windows fragt nach Administratorrechten; legt
   dieselben Regeln wie der Installer an und schaltet Sperrregeln für
   FlowShifts Python ab, ohne sie zu löschen)
-- Hotkey-gesteuertes Weiterleiten von Tastatur + Maus (`SendInput`) auf Windows
+- Hotkey-gesteuertes Weiterleiten von Tastatur + Maus (`SendInput`) auf Windows.
+  Ab `0.7.9-dev.3` setzt der gesteuerte PC jede Mausbewegung als Position
+  (echter Zeiger + Bewegung) und nicht mehr als relative Bewegung ein, so dass
+  seine eigene Zeigerbeschleunigung nicht ein zweites Mal wirkt: die Maus
+  fühlt sich dort an wie am steuernden PC. Ob der Zeiger die Kante zum
+  Zurückwechseln erreicht hat, entscheidet der gesteuerte PC an seiner echten
+  Zeigerposition; beim Wechsel steht im Event Log beider PCs die gemeldete
+  gegen die aus den Bewegungen geschätzte Position
 - Stabile Peer-Identität (`device_id`, sonst Endpoint) und Hotkey-Bindung ohne
   Listenindex-Drift; ein per IP eingetragener Peer bekommt seine `device_id`,
   seinen Bildschirm und Namen beim ersten Ping oder Verbindungsaufbau, Kanten
@@ -157,7 +164,10 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   kleinen Fenster in der gewählten Ecke des Monitors, an dem die Maus
   hinausging; bei der Rückkehr verschwindet es. Das Fenster nimmt nie den
   Fokus und lässt jeden Klick durch. Der andere PC nimmt den Monitor mit
-  seiner Maus auf (mit eingezeichnetem Mauspfeil), skaliert auf die Breite,
+  seiner Maus auf; ab `0.7.9-dev.3` schickt er seine echte Mausposition
+  getrennt von den Bildern bei jeder Bewegung, und der steuernde PC legt einen
+  großen Pfeil sofort über das Bild (ältere PCs zeichnen ihn ins Bild). Er
+  skaliert auf die Breite,
   kodiert JPEG und sendet nur bei Änderung, über die bestehende Verbindung
   (kein neuer Port), höchstens 2 Bilder unbestätigt unterwegs: bei langsamer
   Leitung fallen Bilder aus, statt sich zu stauen. Voraussetzung: beide PCs
@@ -352,7 +362,7 @@ herunterladen und installieren), dazu zwei Kanäle:
   Problem in einfachen Worten. Settings → Software Update zeigt das im Kasten
   **Update state of the other PCs**; niemand muss mehr zum anderen PC laufen.
   Ältere PCs melden es nicht; ihre Zeile nennt dann nur ihre Version.
-- **Update-Verlauf und „Last installed“** (ab `0.7.9-dev.3`, Viktor 30.11.):
+- **Update-Verlauf und „Last installed“** (ab `0.7.9-dev.4`, Viktor 30.11.):
   Jeder PC führt `%ProgramData%\FlowShift\updates\update_history.json` (die
   letzten 200 Schritte) und zeigt unter Software Update **Last installed**
   (Version, wann, woher: GitHub, Forgejo, der andere PC mit Namen oder von
@@ -363,7 +373,7 @@ herunterladen und installieren), dazu zwei Kanäle:
   installiert. Wechselt die Version ohne einen dieser Schritte, steht beim
   nächsten Start „unknown source“ im Verlauf: kein stilles Installieren ohne
   Eintrag. Der andere PC sieht „Last installed there“ im Kasten oben.
-- **Genaue Fehlermeldung beim GitHub-Check** (ab `0.7.9-dev.3`): Der Check ruft
+- **Genaue Fehlermeldung beim GitHub-Check** (ab `0.7.9-dev.4`): Der Check ruft
   `api.github.com` (neuestes Release), dann `github.com` und die GitHub-Dateiablage
   (`release-assets.githubusercontent.com` bzw. `objects.githubusercontent.com`)
   für die Update-Beschreibung und das Setup auf. Ein Fehler nennt die Adresse
@@ -415,7 +425,7 @@ herunterladen und installieren), dazu zwei Kanäle:
   aktualisiert sich FlowShift erst bei der nächsten regulären Prüfung (15
   Minuten später); installiert man aus einem älteren Ordner, meldet der
   Installer die neuere Version.
-- **Installieren über ein laufendes FlowShift** (ab `0.7.9-dev.3`, Viktor
+- **Installieren über ein laufendes FlowShift** (ab `0.7.9-dev.4`, Viktor
   30.11.: über `0.7.1-dev.6` waren vier Läufe nötig): Ein Lauf genügt. Der
   Installer (auch Setup.exe) bittet FlowShift ums Beenden, stoppt die
   Autostart-Aufgabe, beendet danach jeden FlowShift-Prozess samt
@@ -591,11 +601,11 @@ Hotkey "Tablet Focus"
 | `src/python/overlay_host.py` | pywebview/WebView2 | **produktiv** – lokaler React-Overlay-Host |
 | `src/python/overlay_native_wheel.py` | ctypes, GDI+, `UpdateLayeredWindow` | **produktiv** – Command Wheel als nativ gezeichnetes, echt durchsichtiges Fenster (ab dev.36; WebView2-Wheel nur als Rückfall) |
 | `src/python/remote_preview.py` | Python (plattformunabhängig) | **produktiv** – Einstellungen, Steuernachrichten, Lebenszyklus und Kopplungsregel der Remote-Vorschau, Gründe in Klartext |
-| `src/python/preview_capture.py` | Pillow | **produktiv** – Aufnahme des Monitors mit der Maus (oder Ausschnitt), Mauspfeil, JPEG nur bei Änderung, Selbsttest |
+| `src/python/preview_capture.py` | Pillow | **produktiv** – Aufnahme des Monitors mit der Maus (oder Ausschnitt), Mauspfeil nur für ältere Gegenstellen, aufgenommener Bereich, JPEG nur bei Änderung, Selbsttest |
 | `src/python/screen_grab.py` | ctypes, GDI `BitBlt`/`StretchBlt` | **produktiv** – schnelle Aufnahme nur des gewählten Bereichs, gleich in Zielgröße; Pillow `ImageGrab` nur als Rückfall |
-| `src/python/preview_stream.py` | Python (plattformunabhängig) | **produktiv** – Bildübertragung in 16-KiB-Teilen über die Peer-Verbindung, Flusskontrolle (2 Bilder unbestätigt), Bild verwerfen statt stauen, erreichte Bildrate, Zusammensetzen, Loopback-Test |
+| `src/python/preview_stream.py` | Python (plattformunabhängig) | **produktiv** – Bildübertragung in 16-KiB-Teilen über die Peer-Verbindung, Flusskontrolle (2 Bilder unbestätigt), Bild verwerfen statt stauen, erreichte Bildrate, Zusammensetzen, Mausposition getrennt von den Bildern (`preview_cursor`), Loopback-Test |
 | `src/python/link_sender.py` | Python (plattformunabhängig) | **produktiv** – ein Schreib-Thread je Peer-Socket: Eingaben vor Antworten vor Clipboard vor Vorschau-Bildern, nur ganze Rahmen, Verbindung bei Schreibfehler sofort neu |
-| `src/python/preview_window.py` | ctypes, `UpdateLayeredWindow` | **produktiv** – Vorschaufenster auf dem steuernden PC: immer oben, nimmt nie den Fokus, Klicks gehen durch |
+| `src/python/preview_window.py` | ctypes, `UpdateLayeredWindow` | **produktiv** – Vorschaufenster auf dem steuernden PC: immer oben, nimmt nie den Fokus, Klicks gehen durch, Mauspfeil des anderen PCs sofort über dem Bild |
 | `src/python/action_handlers.py` | Python (plattformunabhängig) | **produktiv** – Handler-Tabelle mit Risikoklasse und zentrale Prüfstelle der Command-Wheel-Aktionen (Kanal `wheel_swipe`/`web_api`, nur vom Tray gesetzt) |
 | `webgui/` | React/Vite | **produktiv** – Einstellungen, Clipboard-Verwaltung sowie funktionale Clipboard-/Command-Wheel-Overlays |
 | `flowshift-shared` | Rust (lib) | experimentell – gemeinsame Typen |
