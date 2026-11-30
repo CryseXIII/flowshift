@@ -208,8 +208,9 @@ class StreamCapture:
 
     Every call follows the mouse to its monitor (setting ``cursor``), cuts the
     area around the mouse if ``cursor_crop`` is on, scales to ``max_width``,
-    draws the mouse arrow, and encodes JPEG only when the pixels differ from
-    ``previous_key``. A failed grab while ``desktop_locked()`` is true (sign-in
+    draws the mouse arrow (``cursor=None``: not, the source lays the mouse
+    from ``preview_cursor`` over the picture), and encodes JPEG only when the
+    pixels differ from ``previous_key``; ``rect`` is the captured area. A failed grab while ``desktop_locked()`` is true (sign-in
     or lock screen) raises ``CaptureError("screen_locked")``. The lock is only
     asked after a failure, so a wrong answer of that check can never stop a
     working capture.
@@ -279,10 +280,13 @@ class StreamCapture:
                             round((pos[1] - rect["top"]) * height / src_h))
             except Exception:
                 pass   # a picture without the arrow is still a picture
-        key = pixel_key(image)
+        # The area belongs to the key: the source places the separate mouse
+        # (preview_cursor) by it, so a moved area is a new picture.
+        key = pixel_key(image) + repr(sorted(rect.items())).encode()
         if previous_key is not None and key == previous_key:
             return None
-        return {"key": key, "jpeg": _encode(image, self.quality), "width": width, "height": height}
+        return {"key": key, "jpeg": _encode(image, self.quality), "width": width, "height": height,
+                "rect": dict(rect)}
 
 
 def _step(steps, key, ok, detail):

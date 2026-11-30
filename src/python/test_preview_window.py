@@ -42,6 +42,45 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(pw.caption(""), "other PC")
 
 
+class PointerTests(unittest.TestCase):
+    """The other PC's mouse laid over the picture (``preview_cursor``)."""
+
+    LAPTOP = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+
+    def test_mouse_lands_where_it_is_on_the_other_screen(self):
+        # Window 480 wide: 270 picture rows under the caption strip.
+        h = 270 + pw.CAPTION_PX
+        self.assertEqual(pw.cursor_point((960, 540), self.LAPTOP, 480, h), (240, pw.CAPTION_PX + 135))
+        self.assertEqual(pw.cursor_point((0, 0), self.LAPTOP, 480, h), (0, pw.CAPTION_PX))
+        # Bottom row of the laptop = bottom row of the picture, not the middle.
+        self.assertEqual(pw.cursor_point((24, 1079), self.LAPTOP, 480, h), (6, h - 1))
+        # Area of a left monitor with negative coordinates.
+        left = {"left": -1920, "top": 0, "width": 1920, "height": 1080}
+        self.assertEqual(pw.cursor_point((-960, 540), left, 480, h), (240, pw.CAPTION_PX + 135))
+
+    def test_no_mouse_outside_the_picture_or_without_area(self):
+        h = 270 + pw.CAPTION_PX
+        self.assertIsNone(pw.cursor_point((1920, 10), self.LAPTOP, 480, h))
+        self.assertIsNone(pw.cursor_point((-1, 10), self.LAPTOP, 480, h))
+        self.assertIsNone(pw.cursor_point((10, 10), None, 480, h))     # older PC: arrow in the picture
+        self.assertIsNone(pw.cursor_point(None, self.LAPTOP, 480, h))
+
+    def test_arrow_is_painted_over_the_picture(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow not installed")
+        canvas = Image.new("RGB", (480, 290), (24, 28, 36))
+        plain = pw.finish(canvas)
+        with_arrow = pw.finish(canvas, (100, 100))
+        self.assertEqual(len(plain), 480 * 290 * 4)
+        self.assertNotEqual(plain, with_arrow)
+        self.assertEqual(pw.finish(canvas), plain)    # the cached picture stays without the arrow
+        # Inside the arrow, away from its black edge: white.
+        offset = (108 * 480 + 103) * 4
+        self.assertEqual(with_arrow[offset:offset + 3], b"\xff\xff\xff")
+
+
 @unittest.skipIf(sys.platform == "win32", "checks the refusal off Windows")
 class OffWindowsTests(unittest.TestCase):
     def test_creating_the_window_names_the_reason(self):

@@ -10,7 +10,7 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- `0.7.9-dev.3` (task `flowshift-kante-zurueck-bei-ungleicher-anordnung`):
+- `0.7.9-dev.4` (task `flowshift-kante-zurueck-bei-ungleicher-anordnung`):
   the pointer a PC drives never starts a switch on the controlled PC; an edge
   there that leads back brings the mouse home (`edge_home`, older controller:
   `fwd_control request_deactivate`), control watchdog, arrangement hint with
@@ -22,7 +22,14 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
   shows no `wheel` while BOOK-Viktor scrolled with two fingers: the precision
   touchpad does not deliver scrolling to the low-level hook; next step would
   be Raw Input of the touchpad (HID digitizer) while forwarding.
-- Main has `0.7.9-dev.2` (task `flowshift-clipboard-abgleich-bremst-steuerung`,
+- Main has `0.7.9-dev.3` (task `flowshift-zeiger-rueckkehr-zu-frueh`, on top
+  of main `0.7.9-dev.2`: the target injects received moves as absolute
+  positions from its real pointer, no second pointer acceleration; the
+  preview gets the target's mouse apart from the pictures (`preview_cursor`)
+  and lays it over the picture at once; log line "estimated against reported"
+  at every edge return). Open manual test with two PCs:
+  `MANUAL_TEST_CHECKLIST.md` "Controlled pointer where the preview shows it".
+- Before that `0.7.9-dev.2` (task `flowshift-clipboard-abgleich-bremst-steuerung`,
   on top of `0.7.9-dev.1`: clipboard history sync on connect in small
   portions in the background, paused while controlling or previewing, at most
   3 attempts with growing pause, own sender lane, 256 KiB chunks; separate
