@@ -31,6 +31,30 @@ export function settingsSavedMessage(result) {
   return { type: 'success', text: 'Settings saved.' }
 }
 
+const SYNC_PAUSE_TEXT = {
+  control: 'paused while you control the other PC',
+  controlled: 'paused while this PC is controlled',
+  preview: 'paused while the preview runs',
+}
+
+function syncBytes(n) {
+  const v = Number(n) || 0
+  if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB`
+  if (v >= 1024) return `${Math.round(v / 1024)} KB`
+  return `${v} bytes`
+}
+
+// Line under "Sync clipboard history on connect" (status.clipboard_history_sync).
+export function historySyncText(sync) {
+  if (!sync || !sync.running) return ''
+  const items = sync.pending_items | 0
+  const left = items > 0
+    ? `${items} ${items === 1 ? 'entry' : 'entries'} (${syncBytes(sync.pending_bytes)}) still to sync`
+    : 'last entries on their way'
+  const pause = SYNC_PAUSE_TEXT[sync.paused]
+  return pause ? `History sync running: ${left}, ${pause}.` : `History sync running: ${left}.`
+}
+
 // Clipboard overlay hotkey of the loaded settings: null when cleared on purpose.
 function clipboardHotkeyOf(settings) {
   if (settings && settings.overlay_hotkey === null) return null
@@ -260,14 +284,19 @@ export default function SettingsPanel({ status, onUpdated }) {
       {/* ── Clipboard ── */}
       <div className="settings-group">
         <h3><i className="fas fa-clipboard" /> Clipboard</h3>
-        <ToggleRow label="Clipboard Sync Enabled" value={!settings || settings.enabled !== false} onChange={(v) => set('enabled', v)} hint="Enable clipboard capture and sync" />
+        <ToggleRow label="Share clipboard while connected" value={!settings || settings.enabled !== false} onChange={(v) => set('enabled', v)} hint="Copy on one PC, paste on the other (the current clipboard and every new copy)" />
         <ToggleRow label="Persist Clipboard History" value={!settings || settings.persist !== false} onChange={(v) => set('persist', v)} hint="Keep history across FlowShift restarts" />
         <ToggleRow label="Capture Plaintext alongside HTML" value={settings && settings.capture_plaintext_alongside_html === true} onChange={(v) => set('capture_plaintext_alongside_html', v)} hint="Also store plaintext when copying formatted HTML" />
         <SettingField label="History Max Items" value={(settings && settings.history_max_items) || 200} type="number" min={20} max={999} onChange={(v) => set('history_max_items', v)} hint="20–999" />
         <SettingField label="History Max Total (GB)" value={(settings && settings.history_max_total_gb) || 2} type="number" step={0.1} min={0.1} max={100} onChange={(v) => set('history_max_total_gb', v)} hint="0.1–100 GB" />
         <SettingField label="Max Auto-Transfer (MB)" value={(settings && settings.max_auto_transfer_mb) || 100} type="number" min={1} onChange={(v) => set('max_auto_transfer_mb', v)} hint="Items larger require manual download" />
         <SettingField label="Max Item (GB)" value={(settings && settings.max_item_gb) || 50} type="number" step={0.1} min={0.1} max={100000} onChange={(v) => set('max_item_gb', v)} hint="Hard limit for manual and automatic transfers" />
-        <ToggleRow label="Sync on Activate" value={settings && settings.sync_on_activate !== false} onChange={(v) => set('sync_on_activate', v)} hint="Sync clipboard manifest when forwarding activates" />
+        <ToggleRow label="Sync clipboard history on connect" value={settings && settings.sync_on_activate !== false} onChange={(v) => set('sync_on_activate', v)} hint="Brings over older entries the other PC does not have yet: in the background, a few at a time, paused while you control a PC or the preview runs. Off: only the shared clipboard" />
+        {historySyncText(status && status.clipboard_history_sync) && (
+          <div className="setting-row" data-testid="clipboard-history-sync">
+            <div className="setting-label"><span className="hint">{historySyncText(status.clipboard_history_sync)}</span></div>
+          </div>
+        )}
         <ToggleRow label="Manual Download Only" value={settings && settings.manual_only === true} onChange={(v) => set('manual_only', v)} hint="Never auto-transfer; manual download only" />
         <div className="setting-row">
           <div className="setting-label">Overlay hotkey<span className="hint">opens the clipboard window at the mouse (a key or a mouse button); Ctrl+Win+V also works when free</span></div>

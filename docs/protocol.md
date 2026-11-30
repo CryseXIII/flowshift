@@ -97,11 +97,11 @@ Fields:
   Pillow); a peer with `remote_preview` but without it is older and cannot.
 - `screen`: carries **both** `x/y` (canonical) and `left/top` (kept for the
   existing mouse-scaling code) plus `width/height`.
-- `edge_home` (since `0.7.9-dev.2`): the peer understands `edge_home` (see
+- `edge_home` (since `0.7.9-dev.3`): the peer understands `edge_home` (see
   "Edge handover" below). `input_extra_buttons`: it injects side buttons
   (`button` 3/4) and `hwheel`; a source sends them only to such a peer and
   swallows them otherwise (no "Back" on the controlling PC).
-- `display_edges` (since `0.7.9-dev.2`): `{edge: device_id}` of the sender's
+- `display_edges` (since `0.7.9-dev.3`): `{edge: device_id}` of the sender's
   Display Layout (only peers with a known device ID). It is repeated as
   `{"type": "layout_info", "edges": {...}}` on every open link when the
   layout changes. Absent (older peer): no arrangement check.
@@ -203,7 +203,7 @@ what it injected and releases it if the peer vanishes. So no key/button stays
 stuck. This includes modifiers (Shift/Ctrl/Alt/Win), so a held modifier is never
 left down on the target after Return-to-local or a disconnect.
 
-#### Which hook events are forwarded (`0.7.9-dev.2`)
+#### Which hook events are forwarded (`0.7.9-dev.3`)
 `edge_handover.hook_origin` decides per hook event: only FlowShift's own
 injection (`dwExtraInfo` = `0x46535348`) and mouse messages Windows promotes
 from a touch screen or pen (`0xFF5157xx`) stay local. Events with the injected
@@ -312,7 +312,7 @@ Messages:
 - `edge_cancel` either direction, sent on disconnect/shutdown/manual cleanup.
   A cancel for a session this PC does not (yet) know is remembered: a switch
   of this PC still waiting for its `edge_enter_ack` with that ID does not start.
-- `edge_home` controlled -> controlling PC (`0.7.9-dev.2`, peers with the
+- `edge_home` controlled -> controlling PC (`0.7.9-dev.3`, peers with the
   `edge_home` capability): `{"type": "edge_home", "exit_edge": "east",
   "orthogonal_position": 0.5, "session_id": "", "source_identity": "..."}`,
   see "Edge handover".
@@ -320,7 +320,7 @@ Messages:
   by this PC right now; its mouse went home instead (after `fwd_state
   active=false`, so the sender holds its edge first).
 
-#### Edge handover (`0.7.9-dev.2`, `edge_handover.py`, Viktor 30.11.)
+#### Edge handover (`0.7.9-dev.3`, `edge_handover.py`, Viktor 30.11.)
 
 A PC that is being controlled (a link reports `fwd_state active=true`, or an
 edge session as target) never starts its own switch from a pointer the other
@@ -332,7 +332,7 @@ PC drives:
   keys released, preview stopped), puts its own pointer at the opposite edge
   of the one the pointer left by (out east there, in west here), at the same
   height, holds that edge and works locally at once. A controlling PC older
-  than `0.7.9-dev.2` gets `fwd_control request_deactivate` instead;
+  than `0.7.9-dev.3` gets `fwd_control request_deactivate` instead;
 - an edge to a third PC or to nothing does nothing;
 - a person at the controlled PC (its own mouse moved within 0.5 s, seen by the
   always-on mouse hook) switches as usual, but `fwd_control
@@ -608,14 +608,22 @@ Message shapes:
   total_file_size, available).
 - `clipboard_request_items` — `profile_id`, `item_ids[]`, `include_data`,
   `reason` (auto_sync|manual_retry|paste_request), `final_ack` (bool; `true`
-  asks the sender to wait for `clipboard_transfer_ack`).
+  asks the sender to wait for `clipboard_transfer_ack`). Since `0.7.9-dev.2`
+  the history sync sends `auto_sync` requests of at most 4 items / 2 MiB, the
+  next only after the previous portion arrived or failed, and none while a PC
+  is controlled or a preview runs; the sender serves `auto_sync` items on a
+  lane of their own (one at a time, a duplicate request for an item already
+  on it is ignored) and holds them between chunks while busy. No new message
+  type or field: older peers keep working.
 - `clipboard_sync_result` — `received`, `skipped_existing`, `manual_required`,
   `failed`.
 - `clipboard_transfer_start` — `transfer_id`, `item_id`, `sha256`, `total_size`,
   `chunk_size`, `chunk_count`, `kind`, `mime`, `file_count`, `display_name`.
 - `clipboard_transfer_chunk` — `transfer_id`, `item_id`, `chunk_index`, `offset`,
   `size`, `sha256` (optional per-chunk), `data` (base64). Chunk size stays under
-  `MAX_FRAME_SIZE` after base64 + envelope.
+  `MAX_FRAME_SIZE` after base64 + envelope; senders use 256 KiB
+  (`clipboard_protocol.link_chunk_size`) so input waits behind at most one
+  such frame, receivers accept 64 KiB up to that limit.
 - `clipboard_transfer_complete` — `transfer_id`, `item_id`, `sha256`, `status`.
 - `clipboard_transfer_ack` — `transfer_id`, `item_id`, `status: "final_complete"`.
   Sent by the receiver after it has committed `clipboard_transfer_complete`;

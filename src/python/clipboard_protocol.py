@@ -68,6 +68,19 @@ def safe_chunk_size():
     return cm.default_chunk_size(MAX_FRAME_SIZE)
 
 
+# Chunks share the peer link with input (Viktor 30.11.): a frame is written as a
+# whole, so an input waits at most for one chunk. 256 KiB (about 350 KB as
+# base64) instead of 1 MiB; receivers accept every size from
+# MIN_LEGACY_CHUNK_SIZE up to safe_chunk_size().
+LINK_CHUNK_SIZE = 256 * 1024
+
+
+def link_chunk_size(total_size):
+    """Chunk size a sender uses on the peer link for ``total_size`` bytes."""
+    needed = -(-max(0, int(total_size or 0)) // MAX_LEGACY_CHUNK_COUNT)
+    return max(MIN_LEGACY_CHUNK_SIZE, min(safe_chunk_size(), max(LINK_CHUNK_SIZE, needed)))
+
+
 def build_announcement(announcement_id, profile_id, device_id, revision,
                        current_item_id, item):
     return {

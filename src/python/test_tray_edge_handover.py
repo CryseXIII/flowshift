@@ -491,6 +491,7 @@ class TrayEdgeHandoverTests(unittest.TestCase):
     def test_unmirrored_arrangement_is_shown_and_mirrored(self):
         self.set_layout(north=PEER_IDENTITY)
         peer = self.connect(display_edges={"east": TRAY_ID})
+        self.assertTrue(wait_until(lambda: self.link().get("display_edges") == {"east": TRAY_ID}))
         self.tray._edge_watch_once(pos=(900, 500), now=time.monotonic())   # baseline
         status = self.tray.build_status_snapshot()
         row = status["peers"][0]["arrangement"]
@@ -507,8 +508,8 @@ class TrayEdgeHandoverTests(unittest.TestCase):
         self.assertIsNone(self.tray.build_status_snapshot()["peers"][0]["arrangement"])
         # The peer learns the new arrangement.
         self.tray._edge_watch_once(pos=(900, 500), now=time.monotonic())
-        info = wait_until(lambda: peer.messages(eh.MSG_LAYOUT_INFO))
-        self.assertEqual(info[0]["edges"], {"west": PEER_ID})
+        self.assertTrue(wait_until(lambda: any(m["edges"] == {"west": PEER_ID}
+                                               for m in peer.messages(eh.MSG_LAYOUT_INFO))))
 
     def test_layout_info_from_peer_updates_the_hint(self):
         self.set_layout(north=PEER_IDENTITY)

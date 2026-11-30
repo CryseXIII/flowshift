@@ -10,7 +10,7 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- `0.7.9-dev.2` (task `flowshift-kante-zurueck-bei-ungleicher-anordnung`):
+- `0.7.9-dev.3` (task `flowshift-kante-zurueck-bei-ungleicher-anordnung`):
   the pointer a PC drives never starts a switch on the controlled PC; an edge
   there that leads back brings the mouse home (`edge_home`, older controller:
   `fwd_control request_deactivate`), control watchdog, arrangement hint with
@@ -22,7 +22,16 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
   shows no `wheel` while BOOK-Viktor scrolled with two fingers: the precision
   touchpad does not deliver scrolling to the low-level hook; next step would
   be Raw Input of the touchpad (HID digitizer) while forwarding.
-- Main is `0.7.9-dev.1` (task `flowshift-verbindung-bricht-mit-vorschau-ab`:
+- Main has `0.7.9-dev.2` (task `flowshift-clipboard-abgleich-bremst-steuerung`,
+  on top of `0.7.9-dev.1`: clipboard history sync on connect in small
+  portions in the background, paused while controlling or previewing, at most
+  3 attempts with growing pause, own sender lane, 256 KiB chunks; separate
+  switches "Share clipboard while connected" / "Sync clipboard history on
+  connect" with the pending count). Open manual test with two PCs:
+  `MANUAL_TEST_CHECKLIST.md` "Clipboard history sync does not slow down
+  control". WebGUI test `SettingsPanel.test.jsx` (`historySyncText`) and
+  `vite build` not run here.
+- Before that `0.7.9-dev.1` (task `flowshift-verbindung-bricht-mit-vorschau-ab`:
   input before clipboard before preview pictures on every link, preview parts
   dropped instead of queued, no more 1 s send limit; real adapter before VPN,
   other way at once after a broken link, control offered again; GDI capture of

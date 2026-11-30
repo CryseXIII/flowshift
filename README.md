@@ -75,7 +75,7 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   Rückkehr per Hotkey rückt ein Zeiger an der Kante um diesen Abstand nach
   innen, auf seinem Bildschirm. Ein so zurückgehaltener Wechsel steht einmal
   im Event Log (`edge switch ... held back`)
-- Kantenübergabe ohne toten Zustand (`edge_handover.py`, `0.7.9-dev.2`): ein
+- Kantenübergabe ohne toten Zustand (`edge_handover.py`, `0.7.9-dev.3`): ein
   ferngesteuerter PC startet an seinen Kanten nie selbst einen Wechsel. Führt
   eine Kante dort laut seiner eigenen Anordnung zum steuernden PC, kommt die
   Maus nach Hause (`edge_home`): Steuerung endet auf beiden Seiten, der Zeiger
@@ -108,6 +108,14 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   einen neuen Eintrag anzulegen; „Set“ legt wie bisher die Dateien selbst
   hinein. Voller Pfad und Ordnerpfad gibt es nur für Dateien, die auf diesem
   PC kopiert wurden.
+  Unter Settings > Clipboard sind zwei Schalter getrennt: „Share clipboard
+  while connected“ (das aktuell Kopierte und jede neue Kopie) und „Sync
+  clipboard history on connect“ (ältere Einträge, die der andere PC noch
+  nicht hat). Der Verlaufsabgleich läuft im Hintergrund in kleinen Portionen
+  (höchstens 4 Einträge / 2 MiB), pausiert, solange ein PC gesteuert wird oder
+  die Vorschau läuft, versucht einen Eintrag höchstens dreimal mit wachsendem
+  Abstand und beendet nie die Steuerung; darunter steht, wie viel noch
+  aussteht.
   Dateikarten zeigen je Datei eine kleine Vorschau: Bilder als Miniatur,
   GIF/APNG/animiertes WebP bewegt (immer oder nur beim Überfahren,
   einstellbar), Videos mit Standbild und kurzer stummer Vorschau beim
