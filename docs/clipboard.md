@@ -49,6 +49,27 @@ clipboard tab/window and `gui.py --clipboard` entry no longer exist.
 - **Manifest-based sync.** The source sends metadata only; the target requests
   just the items it is missing (in source order). Copying 3 new things when 200
   are already known transfers exactly 3 items.
+- **History sync on connect, in the background** (`0.7.9-dev.2`, Viktor
+  30.11.). WebGUI Settings > Clipboard has two separate switches: **Share
+  clipboard while connected** (`enabled`: current clipboard and every new
+  copy) and **Sync clipboard history on connect** (`sync_on_activate`: older
+  entries the other PC lacks). The manifest goes out off the switch path; the
+  receiving PC keeps the missing items (hash diff) as a backlog and asks for
+  them in portions of at most 4 items / 2 MiB, one portion at a time
+  (`clipboard_runtime.SYNC_*`). While this PC controls another, is
+  controlled, or a remote preview runs, it asks for nothing and the waiting
+  time does not count as "no answer"; the sending PC holds a history item
+  between its chunks for the same reasons, on its own lane, so a paste is
+  never stuck behind it. An item that fails is tried again after 5 s, then
+  10 s, and given up after 3 attempts (asked for again after 30 min; a paste
+  still fetches it at once). A failed history transfer never touches input
+  forwarding. Legacy chunks on the peer link are 256 KiB
+  (`clipboard_protocol.link_chunk_size`), so an input waits behind at most one
+  of them. The WebGUI shows "History sync running: N entries (X MB) still to
+  sync, paused while ..." under the switch (`/api/status`
+  `clipboard_history_sync`). The log names per link `clipboard history sync
+  with <peer>: on|off, history N item(s) B bytes, pending M item(s) B bytes`
+  and per manifest `missing=N (B bytes) history_sync=on|off`.
 
 ## Limits (configurable, WebGUI Settings)
 
@@ -86,8 +107,10 @@ directory by hardlink or verified copy. Timeouts are finite and configurable
 **Legacy fallback (`legacy_zip_v1`)** for peers without the capability or
 with `clipboard_transfer_v2_force_legacy: true`:
 
-- Transfers are **chunked** (chunk size chosen so a base64 chunk + JSON envelope
-  stays under `MAX_FRAME_SIZE = 28 MiB`). Each chunk can carry a SHA-256 for
+- Transfers are **chunked**: senders use 256 KiB chunks on the shared peer link
+  (larger only when an item would need more than 65536 chunks); receivers
+  accept 64 KiB up to the size where a base64 chunk + JSON envelope stays under
+  `MAX_FRAME_SIZE = 28 MiB`. Each chunk can carry a SHA-256 for
   per-chunk verification; the whole item is verified against its SHA-256 on
   completion.
 - Large or already-persisted payloads use disk-backed `FileTransferSource`

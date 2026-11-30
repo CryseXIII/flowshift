@@ -93,6 +93,14 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   einen neuen Eintrag anzulegen; „Set“ legt wie bisher die Dateien selbst
   hinein. Voller Pfad und Ordnerpfad gibt es nur für Dateien, die auf diesem
   PC kopiert wurden.
+  Unter Settings > Clipboard sind zwei Schalter getrennt: „Share clipboard
+  while connected“ (das aktuell Kopierte und jede neue Kopie) und „Sync
+  clipboard history on connect“ (ältere Einträge, die der andere PC noch
+  nicht hat). Der Verlaufsabgleich läuft im Hintergrund in kleinen Portionen
+  (höchstens 4 Einträge / 2 MiB), pausiert, solange ein PC gesteuert wird oder
+  die Vorschau läuft, versucht einen Eintrag höchstens dreimal mit wachsendem
+  Abstand und beendet nie die Steuerung; darunter steht, wie viel noch
+  aussteht.
   Dateikarten zeigen je Datei eine kleine Vorschau: Bilder als Miniatur,
   GIF/APNG/animiertes WebP bewegt (immer oder nur beim Überfahren,
   einstellbar), Videos mit Standbild und kurzer stummer Vorschau beim
@@ -551,8 +559,10 @@ Hotkey "Tablet Focus"
 | `src/python/overlay_host.py` | pywebview/WebView2 | **produktiv** – lokaler React-Overlay-Host |
 | `src/python/overlay_native_wheel.py` | ctypes, GDI+, `UpdateLayeredWindow` | **produktiv** – Command Wheel als nativ gezeichnetes, echt durchsichtiges Fenster (ab dev.36; WebView2-Wheel nur als Rückfall) |
 | `src/python/remote_preview.py` | Python (plattformunabhängig) | **produktiv** – Einstellungen, Steuernachrichten, Lebenszyklus und Kopplungsregel der Remote-Vorschau, Gründe in Klartext |
-| `src/python/preview_capture.py` | Pillow `ImageGrab` | **produktiv** – Aufnahme des Monitors mit der Maus (oder Ausschnitt), Mauspfeil, JPEG nur bei Änderung, Selbsttest |
-| `src/python/preview_stream.py` | Python (plattformunabhängig) | **produktiv** – Bildübertragung in Teilen über die Peer-Verbindung, Flusskontrolle (2 Bilder unbestätigt), Zusammensetzen, Loopback-Test |
+| `src/python/preview_capture.py` | Pillow | **produktiv** – Aufnahme des Monitors mit der Maus (oder Ausschnitt), Mauspfeil, JPEG nur bei Änderung, Selbsttest |
+| `src/python/screen_grab.py` | ctypes, GDI `BitBlt`/`StretchBlt` | **produktiv** – schnelle Aufnahme nur des gewählten Bereichs, gleich in Zielgröße; Pillow `ImageGrab` nur als Rückfall |
+| `src/python/preview_stream.py` | Python (plattformunabhängig) | **produktiv** – Bildübertragung in 16-KiB-Teilen über die Peer-Verbindung, Flusskontrolle (2 Bilder unbestätigt), Bild verwerfen statt stauen, erreichte Bildrate, Zusammensetzen, Loopback-Test |
+| `src/python/link_sender.py` | Python (plattformunabhängig) | **produktiv** – ein Schreib-Thread je Peer-Socket: Eingaben vor Antworten vor Clipboard vor Vorschau-Bildern, nur ganze Rahmen, Verbindung bei Schreibfehler sofort neu |
 | `src/python/preview_window.py` | ctypes, `UpdateLayeredWindow` | **produktiv** – Vorschaufenster auf dem steuernden PC: immer oben, nimmt nie den Fokus, Klicks gehen durch |
 | `src/python/action_handlers.py` | Python (plattformunabhängig) | **produktiv** – Handler-Tabelle mit Risikoklasse und zentrale Prüfstelle der Command-Wheel-Aktionen (Kanal `wheel_swipe`/`web_api`, nur vom Tray gesetzt) |
 | `webgui/` | React/Vite | **produktiv** – Einstellungen, Clipboard-Verwaltung sowie funktionale Clipboard-/Command-Wheel-Overlays |

@@ -795,6 +795,56 @@ BOOK-Viktor is in the WLAN and can have WireGuard on in the same network.
 - [ ] Update offer and clipboard of a large file between the two PCs work
       with WireGuard on (they use the same adapter as the link).
 
+## Input first under preview load; real adapter before VPN (`0.7.9-dev.1`)
+
+BOOK-Viktor and LAPTOP-K85O4NIN, both `0.7.9-dev.1` or newer, paired, Remote
+Preview on on both, 24 pictures per second set.
+
+- [ ] Switch to the laptop and keep moving windows there for two minutes
+      (preview busy), meanwhile type and copy a large picture to the laptop's
+      clipboard. Mouse and keys keep reacting, control is not ended. Event
+      Log has no `forward send failed`, `clipboard send failed: timed out` or
+      `remote_preview ack failed`; at most `dropped=` pictures in the
+      `remote_preview sending ended` line on the laptop.
+- [ ] Laptop: Settings > Remote Preview > Run self-test: the capture line
+      names `GDI, only this area` and shows clearly less than 335 ms; during
+      a preview BOOK-Viktor's Settings > Remote Preview shows "... pictures
+      per second (24 set)", the laptop's shows "x of 24 pictures per second
+      (one picture takes y ms)".
+- [ ] At home, WLAN and WireGuard on: Peers connection column says `over
+      WLAN (192.168.8.127)` (not WireGuard) when the WLAN way works. If the
+      WLAN way fails, the Event Log names the reason (`Windows on this PC
+      blocked the connection over this adapter ...` for a WireGuard full
+      tunnel) and it connects over WireGuard without a click.
+- [ ] While controlling the laptop over WLAN (WireGuard off), switch WireGuard
+      on on BOOK-Viktor: if the tunnel blocks the WLAN way, control ends with
+      the tray notice "control of ... ended",
+      no key stays pressed; within a few seconds the notice "... connected
+      again over WireGuard ..." comes, moving to the edge controls it again.
+
+## Clipboard history sync does not slow down control (`0.7.9-dev.2`)
+
+BOOK-Viktor and LAPTOP-K85O4NIN, both `0.7.9-dev.2` or newer, Remote Preview
+on, a well filled clipboard history on BOOK-Viktor (50+ entries, some
+pictures) that the laptop does not have yet, WireGuard as it is at home.
+
+- [ ] Connect, switch to the laptop at once and move the mouse there: it
+      reacts without delay, control is not ended, the preview window comes.
+      BOOK-Viktor's Settings > Clipboard shows under "Sync clipboard history on
+      connect" a line like "History sync running: 48 entries (3.1 MB) still to
+      sync, paused while you control the other PC" (on the laptop: "... paused
+      while this PC is controlled").
+- [ ] Return to BOOK-Viktor: the line counts down and disappears; the
+      laptop's history has the entries. Event Log: `clipboard history sync
+      with device:... : on, history N item(s) ...` per link, `clipboard
+      manifest from ...: missing=N (B bytes) history_sync=on`, `... paused
+      (control)` / `... goes on`, `... done: N received`; no `forwarding
+      deactivated (fail-safe)`, no transfer retried at once.
+- [ ] Settings > Clipboard: switch "Sync clipboard history on connect" off,
+      keep "Share clipboard while connected" on, save. Copy a text on
+      BOOK-Viktor, switch, paste on the laptop: it comes; older entries are
+      not fetched on the switch (manifest line says `history_sync=off`).
+
 ## Remote preview with picture (`0.7.7-dev.1`, [Karte 833](http://kanban.thegoodhunter.vps/tasks/833))
 
 Two Windows PCs, A (controls) and B (is controlled), both `0.7.7-dev.1` or

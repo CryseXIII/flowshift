@@ -173,7 +173,8 @@ class _FakeSocket:
     def connect(self, address):
         _FakeSocket.attempts.append(address)
         _FakeSocket.binds.append(self.bound)
-        if address[0] == BETTINA_LAN and not (self.good_bind and self.bound == self.good_bind):
+        good = self.good_bind if isinstance(self.good_bind, tuple) else (self.good_bind,)
+        if address[0] == BETTINA_LAN and not (self.good_bind and self.bound in good):
             raise socket.timeout("timed out")
 
     def close(self):
@@ -279,8 +280,9 @@ class TrayConnectorTests(unittest.TestCase):
         self.adapters = [{"name": "WLAN", "address": "192.168.8.127", "prefix": 24},
                          {"name": "WireGuard Tunnel", "address": "192.168.8.201", "prefix": 24}]
         tray.connect_one("device:98194f67", self.stop)
-        # The search answer came in on 192.168.8.201: that way first, then the WLAN.
-        self.assertEqual(_FakeSocket.binds[:2], ["192.168.8.201", "192.168.8.127"])
+        # The search answer came in on 192.168.8.201 (WireGuard), but the WLAN
+        # leads into the same network: the real adapter first (Viktor 29.11.).
+        self.assertEqual(_FakeSocket.binds[:2], ["192.168.8.127", "192.168.8.201"])
         # Nothing answered over the LAN (firewall), Tailscale connected in the end.
         self.assertEqual(self.handled[0]["addr"], (BETTINA_TS, 45781))
 
@@ -321,6 +323,57 @@ class TrayConnectorTests(unittest.TestCase):
                 mock.patch.object(tray, "_resolve_update_data_dir", lambda: Path(self.tmp.name)):
             self.assertEqual(tray.install_variant(), "installed")
         tray._install_variant_cache.clear()
+
+    def test_link_broken_on_wlan_connects_again_over_the_other_way_first(self):
+        # Viktor 29.11.: on a break switch to the other way without a click.
+        tray = self.tray
+        self.addCleanup(tray._way_trouble._rows.clear)
+        self.adapters = [{"name": "WLAN", "address": "192.168.8.127", "prefix": 24},
+                         {"name": "WireGuard Tunnel", "address": "192.168.8.201", "prefix": 24}]
+        _FakeSocket.good_bind = ("192.168.8.127", "192.168.8.201")
+        rounds = []
+
+        def handler(conn, addr, is_server, dial_host=None, dial_port=None,
+                    stop_event=None, entry_address=None):
+            rounds.append(conn.bound)
+            if len(rounds) == 1:
+                tray._note_link_fault(conn, "send failed: timeout('timed out')")
+            else:
+                self.stop.set()
+        started = tray.time.monotonic()
+        with mock.patch.object(tray, "peer_handler", handler):
+            tray.connect_one("device:98194f67", self.stop)
+        self.assertEqual(rounds, ["192.168.8.127", "192.168.8.201"])
+        self.assertLess(tray.time.monotonic() - started, 3.0)    # no 5 s wait after a break
+        texts = [msg for _level, msg in self.logs]
+        self.assertTrue(any("over WLAN (192.168.8.127) broke" in t and "the other ways first" in t
+                            for t in texts))
+        # The broken way stays at the end for a while (peer_route.WAY_TROUBLE_TTL).
+        self.assertEqual(tray._way_trouble.recent("device:98194f67"), {"192.168.8.127"})
+
+    def test_blocked_and_gone_addresses_have_their_own_reason(self):
+        blocked = OSError(13, "access forbidden")
+        blocked.winerror = 10013
+        self.assertEqual(pr.reason_code(blocked), pr.REASON_BLOCKED)
+        self.assertIn("Block untunneled traffic", pr.reason_text(pr.REASON_BLOCKED))
+        gone = OSError(99, "cannot assign requested address")
+        gone.winerror = 10049
+        self.assertEqual(pr.reason_code(gone), pr.REASON_ADDRESS_GONE)
+        self.assertEqual(pr.reason_code(OSError(1234, "other")), pr.REASON_ERROR)
+
+    def test_control_ended_by_a_break_is_offered_again_once(self):
+        tray = self.tray
+        notes = []
+        with mock.patch.object(tray, "notify_user", lambda title, text, **kw: notes.append((title, text))):
+            tray._note_control_lost("device:98194f67", "LAPTOP", "send-failed")
+            self.assertFalse(tray._offer_control_again("device:other", [], "OTHER", ""))
+            self.assertTrue(tray._offer_control_again("lap", {"device:98194f67"}, "LAPTOP",
+                                                      "WireGuard Tunnel (192.168.8.201)"))
+            self.assertFalse(tray._offer_control_again("lap", {"device:98194f67"}, "LAPTOP", ""))
+        self.assertEqual(notes[0][0], "FlowShift: control of LAPTOP ended")
+        self.assertEqual(notes[1][0], "FlowShift: LAPTOP connected again")
+        self.assertIn("over WireGuard Tunnel (192.168.8.201)", notes[1][1])
+        self.assertIn("screen edge", notes[1][1])
 
     def test_next_round_starts_with_the_address_that_worked(self):
         tray = self.tray

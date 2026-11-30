@@ -2,8 +2,128 @@
 
 ## Release state
 
-- Current version: `0.7.8-dev.5` (`v0.7.7` is tagged, so main goes on
-  towards `v0.7.8`; `0.7.8-dev.4` belongs to the parallel task
+- Current version: `0.7.9-dev.2`. Task
+  `flowshift-clipboard-abgleich-bremst-steuerung` (Viktor 30.11., log of
+  BOOK-Viktor 29.11. 12:14: dozens of `clipboard transfer sent` right after
+  the switch, then `clipboard send failed: timed out`, the same transfers
+  again and again, `forwarding deactivated (fail-safe)`). Built on the
+  working tree of `flowshift-verbindung-bricht-mit-vorschau-ab`
+  (`0.7.9-dev.1`, below; not yet in main, its files are part of this branch
+  unchanged):
+  - Cause: `on_profile_activated` sent the manifest on every switch, inline
+    on the switch path, and the receiver asked for every missing item in one
+    `clipboard_request_items`; the sender streamed them all (1 MiB chunks)
+    on the link that carries the input, and every reconnect asked again.
+  - Receiver: `_on_manifest_locked` puts the missing items (hash diff as
+    before) into `ClipboardManager._sync[identity]`; `sync_pump` /
+    `_sync_step` (thread `clipboard-history-sync`, 0.5 s, plus right after a
+    `clipboard_transfer_complete`/`_error`) asks for portions of
+    `SYNC_PORTION_ITEMS` 4 / `SYNC_PORTION_BYTES` 2 MiB, one portion at a
+    time, nothing while `busy_fn()` says `control`, `controlled` or `preview`
+    (tray `_clip_sync_busy`); the no-answer budget (30 s + 30 s per MiB) does
+    not count while paused. Failure (error, no answer, request not sent) ->
+    `_sync_attempts` 5 s, 10 s, given up after `SYNC_MAX_ATTEMPTS` 3 (again
+    after 30 min); kept across reconnects. Disconnect drops the backlog.
+    File items come as stream_v2: `register_stream_v2_session` marks the
+    outstanding item `seen_v2`; when its incoming stage is gone or ended the
+    item is settled at once (cancelled: dropped, failed: an attempt).
+  - Sender: `auto_sync` requests go to `_sync_send_queue` (own
+    `TransferQueue`, one worker), duplicates of an item already on it are
+    ignored, `_sync_lane_wait` holds such an item between chunks while busy;
+    pastes and manual requests keep `_transfer_queue`. Legacy chunks are
+    `clipboard_protocol.link_chunk_size` (256 KiB, receivers accept 64 KiB up
+    to `safe_chunk_size`), so input waits behind at most ~350 KB.
+  - tray: `_clip_sync_on_activate` sends the manifest in a thread (both
+    activation paths); `/api/status` `clipboard_history_sync` (enabled,
+    running, pending_items/bytes, paused, peers{}). Log per link
+    `clipboard history sync with <id>: on|off, history N item(s) B bytes,
+    pending M item(s) B bytes`; per manifest `missing=N (B bytes)
+    history_sync=on|off`; pause / goes on / gave up / done lines.
+  - WebGUI Settings > Clipboard: "Share clipboard while connected"
+    (`enabled`) and "Sync clipboard history on connect" (`sync_on_activate`,
+    now also honoured by the receiver), line `historySyncText` with what is
+    pending and why it waits. vitest cases added, not run here (no toolchain).
+  - Tests: new `test_clipboard_history_sync.py` (portions only of the
+    missing, pause while busy, setting off, back-off and attempt limit with a
+    fixed clock, no-answer budget paused, sender lane: paste served while a
+    history item waits, artificially slow LinkWriter line 1 MB/s: every input
+    written in < 0.9 s while 6 x 400 KB history items go over it; with the
+    old chunk size its frame check fails). `test_clipboard_semantics`
+    adjusted on purpose: `_queue_send_item(..., background=True)` for
+    `auto_sync`, and a second manifest in the same run does not ask for an
+    item already asked for (after a restart it does). Full Python run here:
+    all green except the two known Linux-only cases
+    (`test_clipboard_object_store_v2`, `test_clipboard_streaming_v2`).
+    No new file for the installer/packaging (only a test), no new setting key.
+- Previous: `0.7.9-dev.1` (`v0.7.8` is published, LAPTOP-K85O4NIN
+  runs it since 29.11. 11:55; main goes on towards `v0.7.9`, raised with
+  `scripts/bump_dev_version.py`). Task
+  `flowshift-verbindung-bricht-mit-vorschau-ab` (Viktor 29.11., log of
+  BOOK-Viktor `0.7.8-dev.5`):
+  - Cause of the breaks under preview load, confirmed in code: input,
+    clipboard and preview pictures shared one socket per direction with one
+    lock, and the read loop's `FramedReader.read_message(1.0)` set the socket
+    timeout to 1 s, which also limited every `sendall`. A 64 KB picture part
+    or a clipboard message that needed longer than 1 s on the WLAN was cut off
+    mid-frame ("clipboard send failed: timed out", then "remote_preview ack
+    failed", "failed to send 1 event(s)", "forward send failed", edge session
+    cancelled); after that the stream of the link was broken.
+  - New pure module `link_sender.py`: `LinkWriter` per link slot
+    (`slot["writer"]`, created in `install_peer_connection`, closed on
+    remove/replace/close-all). One writer thread writes whole frames; callers
+    wait (`tray._slot_send`), order `PRIO_INPUT` (input, fwd_*, edge_*) >
+    `PRIO_CONTROL` > `PRIO_BULK` (clipboard_*) > `PRIO_PREVIEW`
+    (preview_frame); a preview part waiting > 0.5 s raises `Dropped`. A
+    failed write marks the link broken, fails all waiting messages
+    (`LinkBroken`) and shuts the socket down (`_link_writer_broke`). Every
+    former `with slot["lock"]: send_msg(...)` goes through `_slot_send`
+    (slots without writer, built by hand in tests, keep the lock);
+    `_reply_on_conn` now uses the slot of that very socket.
+  - `runtime_model.FramedReader(sock, keep_timeout=True)`: waits with
+    `select`, leaves the socket timeout (`lsend.SEND_TIMEOUT` 15 s, set in
+    `peer_handler` once the first message is not a ping/channel hello), reads
+    64 KB per `recv`. Other users keep the old behaviour.
+  - `preview_stream`: parts of 16 KiB (`SEND_CHUNK_BYTES`, at most 86 parts so
+    older receivers accept them), `Dropped` -> `flow.cancel(seq)`, stats
+    `dropped`, snapshot `fps_actual`, `capture_ms`.
+  - Way: `peer_route.bind_order(host, adapters, preferred, first=)`: the
+    running link's address first (side channels), then every real adapter
+    into the peer's network before every VPN adapter, preferred first within
+    each. `WayTrouble`: a way whose outbound link ended by a fault
+    (`_note_link_fault`: writer failed, reset, broken frame; not a clean close)
+    goes last for 120 s, reconnect after 0.5 s. `_connect_peer_address`
+    returns the used row with `fault` (or `None`). `peer_reach` reasons
+    `blocked` (10013, full-tunnel VPN / WFP) and `address_gone` (10049): the
+    WLAN "connection error" was most likely 10013 (WireGuard "Block
+    untunneled traffic"); FlowShift cannot open that way while such a tunnel
+    is on, the next log names the code.
+  - Control: `_note_control_lost` on a failed input send (tray notice, keys
+    released by `deactivate_forward`), `_offer_control_again` when that PC is
+    linked again within 10 min (notice with the adapter, no automatic switch).
+  - Capture: new `screen_grab.py` (`Grabber`, `scales = True`): GDI `BitBlt`
+    of only the area or `StretchBlt` straight to the target size, own
+    `WinDLL` instances; Pillow `ImageGrab` (all screens, then crop) only as
+    fallback for 60 s after a GDI error. `preview_capture` passes
+    `(rect, size)` to scaling grabbers; self-test names the way.
+    DXGI Desktop Duplication not built (needs a COM/D3D11 binding); next step
+    if GDI is still too slow on the PCs.
+  - WebGUI `RemotePreviewSection.previewStateText`: "x pictures per second
+    (24 set)" while showing, "x of 24 pictures per second (one picture takes
+    y ms)" while sending; `/api/status` `preview.fps_set`. Test cases added,
+    vitest/vite build not run here (no toolchain).
+  - Installer `RequiredProgramFiles`, `packaging/build_release.ps1`,
+    `test_release_packaging.ps1` list `link_sender.py` and `screen_grab.py`.
+    No new port, setting or dependency.
+  - Tests: new `test_link_sender.py` (order with an artificially slow write,
+    drop, broken link, timeout, real socket pair with slow reader and small
+    buffers: whole frames, input before the last picture part, read poll no
+    longer changes the socket timeout); `test_preview_stream` (16 KiB parts,
+    dropped picture), `test_peer_route` (real before VPN, `first`,
+    `WayTrouble`), `test_peer_reach` (break -> other way first within 3 s,
+    reasons, control offer), `test_preview_capture` (scaling grabber, GDI
+    fallback). Open: `MANUAL_TEST_CHECKLIST.md` "Input first under preview
+    load; real adapter before VPN" on both PCs.
+- Previous: `0.7.8-dev.5` (`0.7.8-dev.4` belongs to the parallel task
   `flowshift-stable-update-alte-usb-fassung`, `0.7.8-dev.2` to
   `flowshift-verbindung-gleicher-netzweg`). Task `flowshift-update-anderer-pc-von-hier` (Viktor
   28.11. 18:00/18:43: BOOK-Viktor `0.7.8-dev.1` offered three times to

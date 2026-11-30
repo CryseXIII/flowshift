@@ -45,6 +45,7 @@ import action_handlers
 import hotkey_status as hks
 import input_trigger as it
 import lan_scan
+import link_sender as lsend
 import firewall_rules
 import autostart
 import wheel_gesture as wg
@@ -1702,8 +1703,7 @@ def _send_protocol_message(identity, msg):
     if not slot:
         return False
     try:
-        with slot["lock"]:
-            send_msg(slot["conn"], msg)
+        _slot_send(slot, msg)
         return True
     except Exception as e:
         log("DEBUG", f"protocol send failed to {identity}: {e}")
@@ -2084,10 +2084,7 @@ def _start_source_edge_session_impl(source_exit_edge, target_peer, orthogonal_po
     istate.sent_tracker.clear()
     _hook_mgr.start()
     _notify_fwd_state(target_identity, True)
-    try:
-        _clip_mgr.on_profile_activated(target_identity)
-    except Exception as e:
-        log("DEBUG", f"clipboard on_activate error: {e}")
+    _clip_sync_on_activate(target_identity)
     _set_edge_session_cooldown("source", int(result.get("cooldown_ms", session.get("cooldown_ms", 600)) or session.get("cooldown_ms", 600)))
     log("INFO", f"edge session started source {source_identity} -> {target_identity} {source_exit_edge}->{target_entry_edge}")
     _clear_edge_failure()
@@ -2360,8 +2357,7 @@ def _clip_send(identity, msg):
         log("DEBUG", f"clipboard send: no connection for {identity}")
         raise ConnectionError(f"no connection for peer {identity}")
     try:
-        with slot["lock"]:
-            send_msg(slot["conn"], msg)
+        _slot_send(slot, msg)
     except Exception as e:
         log("DEBUG", f"clipboard send failed to {identity}: {e}")
         raise
@@ -2444,8 +2440,37 @@ def _clip_target_identities():
                                              if i != cbm.LOCAL_CLIPBOARD_IDENTITY]
 
 
+def _clip_sync_busy():
+    """Why the clipboard history sync waits now, or "" (Viktor 30.11.).
+
+    Input and the preview pictures go first: while this PC controls another,
+    is controlled, or a preview runs, history items wait.
+    """
+    if istate.active:
+        return "control"
+    with istate.lock:
+        if any(link.get("remote_forwarding_active") for link in istate.peers.values()):
+            return "controlled"
+    try:
+        if _preview_session.state != rprev.IDLE or _preview_out.get("streamer") is not None:
+            return "preview"
+    except NameError:   # preview state not built yet (start-up)
+        pass
+    return ""
+
+
+def _clip_sync_on_activate(identity):
+    """Send the manifest for the history sync off the switch path (it can wait for the line)."""
+    def _run():
+        try:
+            _clip_mgr.on_profile_activated(identity)
+        except Exception as e:
+            log("DEBUG", f"clipboard on_activate error: {e}")
+    threading.Thread(target=_run, name="clipboard-sync-start", daemon=True).start()
+
+
 _clip_mgr = ClipboardManager(CLIPBOARD_ROOT, "", _clip_send, _clip_settings, log,
-                             open_channel_fn=_clip_open_channel)
+                             open_channel_fn=_clip_open_channel, busy_fn=_clip_sync_busy)
 # File-card previews (thumbnails, animations, video stills, type icons),
 # generated in the background into a size-limited cache.
 _file_previews = cfp.FilePreviewService(os.path.join(CLIPBOARD_ROOT, "previews"),
@@ -3087,6 +3112,40 @@ def _safe_close(conn):
         pass
 
 
+def _break_link_socket(conn):
+    """Wake the read loop of a link whose writer failed: it ends and the connector dials again."""
+    try:
+        conn.shutdown(socket.SHUT_RDWR)
+    except Exception:
+        pass
+
+
+def _link_writer_broke(conn, exc):
+    """A frame could not be written: the link is cut, close it so it connects again."""
+    _note_link_fault(conn, f"send failed: {exc!r}")
+    _break_link_socket(conn)
+
+
+def _close_slot_writer(slot, reason):
+    writer = slot.get("writer") if isinstance(slot, dict) else None
+    if writer is not None:
+        writer.close(reason)
+
+
+def _slot_send(slot, msg, timeout=None):
+    """Send ``msg`` on a link slot through its writer (input first, pictures last).
+
+    Raises like ``send_msg`` (``lsend.Dropped`` only for preview pictures).
+    Slots without a writer (built by hand in tests) use the slot lock.
+    """
+    writer = slot.get("writer")
+    if writer is not None:
+        return writer.send(msg, timeout=timeout)
+    with slot["lock"]:
+        send_msg(slot["conn"], msg)
+    return True
+
+
 def _find_link_locked(keys):
     for link in istate.peers.values():
         if link["identity"] in keys or (link["aliases"] & keys):
@@ -3162,7 +3221,11 @@ def install_peer_connection(identity, aliases, direction, conn, meta):
             "capabilities": remote_capabilities,
             "clipboard_transfer_strategy": clipboard_strategy,
             "lock": threading.Lock(),
+            # Own writer thread: input before clipboard before preview pictures.
+            "writer": lsend.LinkWriter(conn, name=f"{link['display_name'] or identity} {direction}",
+                                       log=log, on_broken=lambda exc, c=conn: _link_writer_broke(c, exc)),
         }
+        replaced_slot = old if replaced is not None else None
         label = link["display_name"]
         manager = globals().get("_clip_mgr")
         remote_device_id = link.get("device_id")
@@ -3178,6 +3241,7 @@ def install_peer_connection(identity, aliases, direction, conn, meta):
             except Exception as exc:
                 log("WARN", f"clipboard peer-connect update failed: {exc}")
     if replaced is not None:
+        _close_slot_writer(replaced_slot, "replaced")
         _safe_close(replaced)
         log("INFO", f"replaced stale {direction} connection for {label}")
     log("INFO", f"capability negotiation dir={direction} "
@@ -3185,6 +3249,13 @@ def install_peer_connection(identity, aliases, direction, conn, meta):
                 f"remote_stream_v2={remote_capabilities.get(caps.CLIPBOARD_STREAM_V2) is True} "
                 f"clipboard_strategy={clipboard_strategy}")
     log("INFO", f"peer linked {label} dir={direction} identity={identity}")
+    if became_connected:
+        try:
+            local = conn.getsockname()[0]
+            way = peer_route.adapter_label(local, _route_adapters()) if local and local != "0.0.0.0" else ""
+        except Exception:
+            way = ""
+        _offer_control_again(identity, keys, label, way)
     return link
 
 
@@ -3197,6 +3268,7 @@ def remove_peer_connection(conn):
             for d in ("inbound", "outbound"):
                 slot = link.get(d)
                 if slot and slot.get("conn") is conn:
+                    _close_slot_writer(slot, "closed")
                     link[d] = None
                     changed = True
             if changed and not link["inbound"] and not link["outbound"]:
@@ -3226,6 +3298,7 @@ def close_all_peer_connections(reason):
         for d in ("inbound", "outbound"):
             slot = link.get(d)
             if slot:
+                _close_slot_writer(slot, reason)
                 _safe_close(slot["conn"])
                 count += 1
     if count:
@@ -3253,11 +3326,10 @@ def _send_events_via_slot(slot, events):
         e.setdefault("source_screen", src_screen)
         payload.append(e)
     try:
-        with slot["lock"]:
-            send_msg(slot["conn"], {"type": "input", "events": payload})
+        _slot_send(slot, {"type": "input", "events": payload}, timeout=lsend.INPUT_WAIT_TIMEOUT)
         return True
-    except Exception:
-        log("ERROR", f"failed to send {len(payload)} event(s) to peer")
+    except Exception as e:
+        log("ERROR", f"failed to send {len(payload)} event(s) to peer: {e!r}")
         return False
 
 
@@ -3292,12 +3364,11 @@ def _notify_fwd_state(identity, active):
     local_name = (istate.config.get("device_name", "") or
                   os.environ.get("COMPUTERNAME", "")).strip() or "Unbekannt"
     try:
-        with slot["lock"]:
-            send_msg(slot["conn"], {
-                "type": "fwd_state",
-                "active": active,
-                "source_name": local_name,
-            })
+        _slot_send(slot, {
+            "type": "fwd_state",
+            "active": active,
+            "source_name": local_name,
+        })
         log("DEBUG", f"fwd_state sent to {identity}: active={active}")
     except Exception as e:
         log("DEBUG", f"fwd_state notify failed to {identity}: {e}")
@@ -3395,6 +3466,10 @@ def preview_status_snapshot():
         sending = dict(streamer.snapshot(), peer=_preview_out["name"]) if streamer else None
     can_send, send_text = _preview_can_send()
     reason = snap["reason"]
+    try:
+        fps_set = _remote_preview_settings()["fps"]
+    except Exception:
+        fps_set = None
     return {
         "preview_state": snap["state"],
         "preview_reason": reason,
@@ -3402,6 +3477,7 @@ def preview_status_snapshot():
             "state": snap["state"], "reason": reason,
             "reason_text": rprev.reason_text(reason) if reason else "",
             "peer": peer_name, "notice": notice, "receiving": receiving, "sending": sending,
+            "fps_set": fps_set,
             "can_send": can_send, "can_send_text": send_text,
             "window_error": _preview_window_error,
         },
@@ -3450,8 +3526,7 @@ def _preview_request(identity):
         with _preview_lock:
             _preview_peer.update(identity=identity, conn=slot["conn"], name=name)
             _preview_view.update(assembler=None, stats=None, notice="", first=False)
-        with slot["lock"]:
-            send_msg(slot["conn"], rprev.build_request(session_id, _remote_preview_settings()))
+        _slot_send(slot, rprev.build_request(session_id, _remote_preview_settings()))
         log("INFO", f"remote_preview requested from {name} session={session_id}")
         web_api.publish_event({"type": "status_update"})
         return True
@@ -3489,8 +3564,7 @@ def _preview_stop(reason, notify=True, conn=None):
             slot = _slot_for_send(find_link_by_identity(identity))
             if slot:
                 try:
-                    with slot["lock"]:
-                        send_msg(slot["conn"], rprev.build_stop(session_id))
+                    _slot_send(slot, rprev.build_stop(session_id))
                 except Exception as e:
                     log("DEBUG", f"remote_preview stop notify failed to {identity}: {e}")
         _preview_session.stopped()
@@ -3503,8 +3577,8 @@ def _preview_stop(reason, notify=True, conn=None):
         return False
 
 
-def _slot_lock_for_conn(identity, conn):
-    """Send lock of the link slot that owns ``conn``; ``None`` when the socket left the link."""
+def _slot_for_conn(identity, conn):
+    """The link slot that owns ``conn``; ``None`` when the socket left the link."""
     with istate.lock:
         link = _find_link_locked({identity})
         if not isinstance(link, dict):
@@ -3512,17 +3586,16 @@ def _slot_lock_for_conn(identity, conn):
         for direction in ("outbound", "inbound"):
             slot = link.get(direction)
             if isinstance(slot, dict) and slot.get("conn") is conn:
-                return slot.get("lock")
+                return slot
     return None
 
 
 def _send_on_conn(identity, conn, msg):
-    """Send on exactly this socket under its slot lock; raises when the link is gone."""
-    lock = _slot_lock_for_conn(identity, conn)
-    if lock is None:
+    """Send on exactly this socket through its slot writer; raises when the link is gone."""
+    slot = _slot_for_conn(identity, conn)
+    if slot is None:
         raise ConnectionError("link closed")
-    with lock:
-        send_msg(conn, msg)
+    _slot_send(slot, msg)
 
 
 def _input_desktop_locked():
@@ -3608,7 +3681,7 @@ def _preview_out_start(identity, conn, name, session_id, fields):
                     monitor=fields["monitor"], cursor_crop=fields["cursor_crop"])
     capture = preview_capture.StreamCapture(
         settings, _monitor_rects, _cursor_pos, _monitor_rect_at,
-        desktop_locked=_input_desktop_locked)
+        desktop_locked=_input_desktop_locked, log=log)
     streamer = pstream.PreviewStreamer(
         session_id, settings["fps"], capture,
         lambda msg: _send_on_conn(identity, conn, msg), log=log,
@@ -3892,8 +3965,7 @@ def announce_remote_preview_capability():
     hello = build_local_hello("hello")
     for slot in slots:
         try:
-            with slot["lock"]:
-                send_msg(slot["conn"], hello)
+            _slot_send(slot, hello)
         except Exception as e:
             log("DEBUG", f"remote_preview capability announce failed: {e}")
     log("INFO", f"remote_preview capability announced enabled={_remote_preview_enabled()} "
@@ -3974,14 +4046,11 @@ def _await_edge_result(session_id, timeout):
 
 
 def _reply_on_conn(identity, conn, msg):
-    """Send a reply on a peer connection, serialised via the link's slot lock."""
-    link = find_link_by_identity(identity)
-    slot = _slot_for_send(link)
-    lock = slot["lock"] if isinstance(slot, dict) and slot.get("lock") else None
+    """Send a reply on a peer connection, through the writer of the slot owning it."""
+    slot = _slot_for_conn(identity, conn)
     try:
-        if lock:
-            with lock:
-                send_msg(conn, msg)
+        if slot is not None:
+            _slot_send(slot, msg)
         else:
             send_msg(conn, msg)
     except Exception as e:
@@ -3997,13 +4066,12 @@ def request_remote_deactivate(identity, reason="switch-direction", timeout=3.0):
     # Register the waiter BEFORE sending so a fast reply is never missed (race).
     _register_fwd_waiter(identity)
     try:
-        with slot["lock"]:
-            send_msg(slot["conn"], {
-                "type": "fwd_control",
-                "action": "request_deactivate",
-                "requested_by": istate.config.get("device_id", ""),
-                "reason": reason,
-            })
+        _slot_send(slot, {
+            "type": "fwd_control",
+            "action": "request_deactivate",
+            "requested_by": istate.config.get("device_id", ""),
+            "reason": reason,
+        })
     except Exception as e:
         _cancel_fwd_waiter(identity)
         return {"status": "failed", "message": str(e)}
@@ -4084,11 +4152,8 @@ def _activate_forward_peer_impl(peer, source="hotkey"):
     log("INFO", f"forwarding activated -> {istate.active_peer_label} "
                 f"({istate.active_peer}) via {source}")
     _notify_fwd_state(ident, True)
-    # Clipboard: sync missing items with this peer on activation (if enabled).
-    try:
-        _clip_mgr.on_profile_activated(ident)
-    except Exception as e:
-        log("DEBUG", f"clipboard on_activate error: {e}")
+    # Clipboard: history sync with this peer (if enabled), paced in the background.
+    _clip_sync_on_activate(ident)
     update_tray()
     web_api.publish_event({"type": "status_update"})
     return True, None
@@ -4604,6 +4669,11 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
             log("INFO", f"pong sent to {sender_name} {addr[0]}:{addr[1]}")
             return
 
+        # Normal peer link: the socket timeout limits one written frame
+        # (link_sender), the read loop waits with select and leaves it alone.
+        # Before, its 1 s read poll also cut large frames off (Viktor 29.11.).
+        conn.settimeout(lsend.SEND_TIMEOUT)
+        reader.keep_timeout = True
         # Normal peer: exchange hellos.
         send_msg(conn, build_local_hello("hello"))
         log("DEBUG", f"hello sent to {addr[0]}:{addr[1]} server={is_server}")
@@ -4832,9 +4902,14 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
                 log("DEBUG", f"duplicate hello from {name}")
     except Exception as e:
         log("DEBUG", f"peer handler ended for {name} {addr[0]}:{addr[1]}: {e!r}")
+        if installed and not (type(e) is ConnectionError and str(e) == "connection closed"):
+            # Reset, timeout, broken frame: the way failed, not a clean end.
+            _note_link_fault(conn, repr(e))
     finally:
         if not handed_off:
             _safe_close(conn)
+        if is_server:
+            _take_link_fault(conn)   # only the dialing side changes the way
         if installed:
             removed = remove_peer_connection(conn)
             _preview_stop("peer-disconnected", notify=False, conn=conn)
@@ -5333,6 +5408,51 @@ def _peer_connect_candidates(peer):
 # peers without a stored ``route`` (typed-in address). _peer_bind_order.
 _source_hints = {}
 _source_hints_lock = threading.Lock()
+# Ways whose running link broke: the connector tries the other way first.
+_way_trouble = peer_route.WayTrouble()
+# Sockets of links that ended by a fault (write failed, reset), not a clean close.
+_link_faults = {}
+_link_faults_lock = threading.Lock()
+# Forwarding that a broken link ended: offered again once the PC is back.
+_control_lost = {}
+CONTROL_OFFER_SECONDS = 600.0
+
+
+def _note_link_fault(conn, reason):
+    with _link_faults_lock:
+        _link_faults[id(conn)] = str(reason)[:200]
+
+
+def _take_link_fault(conn):
+    with _link_faults_lock:
+        return _link_faults.pop(id(conn), "")
+
+
+def _note_control_lost(identity, label, reason):
+    """Forwarding ended because the link failed: say so, offer it again on reconnect."""
+    with _link_faults_lock:
+        _control_lost[identity] = {"label": label, "at": time.monotonic(), "reason": reason}
+    notify_user(f"FlowShift: control of {label} ended",
+                "The connection broke, all keys were released. FlowShift connects again by "
+                "itself, over another network adapter if needed.", key=f"control-lost-{identity}",
+                interval=30.0)
+
+
+def _offer_control_again(identity, aliases, label, way):
+    """The PC whose control a broken link ended is connected again: offer it (no auto-switch)."""
+    keys = {identity} | set(aliases or ())
+    with _link_faults_lock:
+        hit = next((k for k in keys if k in _control_lost), None)
+        lost = _control_lost.pop(hit, None) if hit else None
+    if not lost or time.monotonic() - lost["at"] > CONTROL_OFFER_SECONDS:
+        return False
+    over = f" over {way}" if way else ""
+    log("INFO", f"control of {label} can be taken again: connected{over} "
+                f"{time.monotonic() - lost['at']:.0f} s after the link broke ({lost['reason']})")
+    notify_user(f"FlowShift: {label} connected again",
+                f"Connected again{over}. Move the mouse to the screen edge or press the "
+                "hotkey to control it again.", key=f"control-back-{identity}", interval=30.0)
+    return True
 
 
 def _note_source_hint(row):
@@ -5400,13 +5520,17 @@ def _peer_bind_order(peer, host, adapters, first=""):
         preferred = remembered + searched
     with _source_hints_lock:
         hint = _source_hints.get(str(host).lower(), "")
-    return peer_route.bind_order(host, adapters, [first] + preferred + [hint])
+    return peer_route.bind_order(host, adapters, preferred + [hint], first=first)
 
 
 def _peer_connect_ways(peer, adapters):
-    """Every candidate address once per own address to bind it to (``row["bind"]``, ``row["way"]``)."""
+    """Every candidate address once per own address to bind it to (``row["bind"]``, ``row["way"]``).
+
+    A way whose running link just broke goes last (``_way_trouble``).
+    """
+    token = peer_token(peer) if isinstance(peer, dict) else ""
     for row in _peer_connect_candidates(peer):
-        for bind in _peer_bind_order(peer, row["host"], adapters):
+        for bind in _way_trouble.demote(token, _peer_bind_order(peer, row["host"], adapters)):
             item = dict(row)
             if bind:
                 item["bind"] = bind
@@ -5486,7 +5610,11 @@ def _remember_peer_address(token, row):
 
 
 def _connect_peer_address(token, name, row, stop_event):
-    """One outbound try to one address; runs the link until it ends. True when it connected."""
+    """One outbound try to one address; runs the link until it ends.
+
+    Returns ``None`` when it did not connect, else the row of the way used
+    with ``fault`` (why the link ended by a fault, ``""`` for a clean end).
+    """
     host, port = row["host"], row["port"]
     s = None
     try:
@@ -5501,7 +5629,7 @@ def _connect_peer_address(token, name, row, stop_event):
             log(level, text)
         if s is not None:
             _safe_close(s)
-        return False
+        return None
     if not row.get("bind"):
         # Windows chose the adapter: name it on the Peers page and try it first next time.
         try:
@@ -5523,7 +5651,7 @@ def _connect_peer_address(token, name, row, stop_event):
     finally:
         _safe_close(s)
         _peer_reach.disconnected(token)
-    return True
+    return dict(row, fault=_take_link_fault(s))
 
 
 def _peer_way_view(identity, peer, connected):
@@ -5584,12 +5712,21 @@ def connect_one(token, stop_event):
         # came in on first, peer_route); one try each.
         tried = []
         adapters = _route_adapters()
+        backoff = 5.0
         for row in _peer_connect_ways(peer, adapters):
             if _shutdown_event.is_set() or stop_event.is_set():
                 break
             tried.append(row)
-            if _connect_peer_address(token, name, row, stop_event):
+            used = _connect_peer_address(token, name, row, stop_event)
+            if used is not None:
                 tried = []
+                if used.get("fault") and not (_shutdown_event.is_set() or stop_event.is_set()):
+                    # The running link broke on this way: at once again, the
+                    # other way first (Viktor 29.11.: no click needed).
+                    _way_trouble.note(token, used.get("bind") or "")
+                    log("INFO", f"link to {name} over {used.get('way') or used.get('bind') or 'the automatic way'} "
+                                f"broke ({used['fault']}); connecting again, the other ways first")
+                    backoff = 0.5
                 break
         if tried:
             answer = _peer_scan_answer(peer)
@@ -5597,7 +5734,7 @@ def connect_one(token, stop_event):
             _peer_reach.round_failed(token, name, tried, text=lambda parts: peer_route.failure_text(
                 parts, adapters, answer, port))
         # Backoff, but stay responsive to shutdown and stop.
-        end = time.monotonic() + 5.0
+        end = time.monotonic() + backoff
         while time.monotonic() < end:
             if _shutdown_event.is_set() or stop_event.is_set():
                 break
@@ -5750,6 +5887,7 @@ def _forward_send_event(ev, identity, label):
     if not slot:
         log("WARN", f"no connection for active peer {label}; deactivating forwarding (fail-safe)")
         deactivate_forward("peer-not-connected")
+        _note_control_lost(identity, label, "peer-not-connected")
         return False
     if _send_events_via_slot(slot, [ev]):
         istate.sent_tracker.apply(ev)
@@ -5758,6 +5896,7 @@ def _forward_send_event(ev, identity, label):
     log("WARN", f"forward send failed -> {label}; deactivating forwarding (fail-safe)")
     pipe_inc("events_send_failed")
     deactivate_forward("send-failed")
+    _note_control_lost(identity, label, "send-failed")
     return False
 
 
@@ -6085,6 +6224,8 @@ def build_status_snapshot():
             "overlay_hotkeys": hotkey_status_snapshot(),
             "webgui": _webgui_health_snapshot(),
             "clipboard_capture": clipboard_capture_snapshot(),
+            # History sync on connect: running, paused why, items/bytes still pending.
+            "clipboard_history_sync": _clip_mgr.history_sync_snapshot(),
             "capture_active": bool(istate.active and _hook_mgr.running),
             "connection_label": summary["label"],
             "connection_role": summary["role"],

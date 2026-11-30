@@ -15,6 +15,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import preview_capture as pc
+import screen_grab
 
 try:
     from PIL import Image
@@ -284,6 +285,50 @@ class StreamCaptureTests(unittest.TestCase):
         with self.assertRaises(pc.CaptureError) as caught:
             failing(None)
         self.assertEqual(caught.exception.code, "capture_failed")
+
+    def test_scaling_grabber_copies_only_the_monitor_straight_in_target_size(self):
+        # Viktor 29.11.: capture_ms=335 because Pillow copied every screen and
+        # scaled afterwards. The GDI grabber gets the area and the target size.
+        calls = []
+
+        def fast(rect, size):
+            calls.append((dict(rect), size))
+            return _Screen(size, self.pixels)
+        grabber = screen_grab.Grabber(fast=fast, fallback=lambda rect, size: self.fail("no fallback"))
+        capture = pc.StreamCapture(SETTINGS, lambda: MONITORS, lambda: self.cursor, self.monitor_at,
+                                   grab=grabber, cursor=lambda image, x, y: self.drawn.append((image.size, x, y)))
+        frame = capture(None)
+        self.assertEqual(calls, [(MONITORS[1], (960, 540))])
+        self.assertEqual((frame["width"], frame["height"]), (960, 540))
+        self.assertEqual(self.drawn[-1], ((960, 540), 750, 262))   # same place as before
+        self.assertEqual(pc.grab_method(grabber), "GDI, only this area")
+
+    def test_gdi_failure_falls_back_to_pillow_and_retries_later(self):
+        clock = [0.0]
+        logs = []
+        used = []
+
+        def fast(rect, size):
+            used.append("gdi")
+            raise OSError("screen copy failed (error 6)")
+
+        def fallback(rect, size):
+            used.append("pillow")
+            return _Screen((rect["width"], rect["height"]))
+        grabber = screen_grab.Grabber(fast=fast, fallback=fallback, log=lambda lv, t: logs.append(t),
+                                      clock=lambda: clock[0])
+        rect = MONITORS[0]
+        image = grabber(rect, (960, 540))
+        self.assertEqual(image.size, (1920, 1080))        # Pillow: full size, scaled afterwards
+        grabber(rect, (960, 540))
+        self.assertEqual(used, ["gdi", "pillow", "pillow"])   # no GDI try on every picture
+        self.assertEqual(pc.grab_method(grabber), "Pillow, all screens")
+        clock[0] = screen_grab.RETRY_SECONDS + 1
+        grabber(rect, (960, 540))
+        self.assertEqual(used[-2:], ["gdi", "pillow"])
+        self.assertTrue(any("using Pillow" in t for t in logs))
+        frame = pc.capture_frame(rect, 960, grab=grabber)
+        self.assertEqual((frame["width"], frame["height"]), (960, 540))
 
     def test_a_broken_lock_check_never_stops_a_working_capture(self):
         def lock_check():

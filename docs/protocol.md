@@ -404,11 +404,12 @@ Messages:
   (no Pillow / not Windows), `preview_busy` (it already streams to another
   PC), `invalid_request`; `preview_unavailable` comes only from `0.7.6` and
   older. A request without a usable `session_id` is dropped.
-- `preview_frame` target -> source: one JPEG picture in parts of at most
-  48 KiB (`preview_stream.CHUNK_BYTES`), `seq` counts pictures from 1,
-  `crc` is CRC-32 of the whole JPEG. Each part is sent on its own under the
-  link's send lock, so other messages (edge return, clipboard) go between the
-  parts.
+- `preview_frame` target -> source: one JPEG picture in parts; since
+  `0.7.9-dev.1` parts of 16 KiB (`preview_stream.SEND_CHUNK_BYTES`, larger
+  only so a picture keeps at most 86 parts), receivers accept up to 48 KiB
+  (`CHUNK_BYTES`), so older versions take the new parts. `seq` counts
+  pictures from 1, `crc` is CRC-32 of the whole JPEG. Each part is its own
+  frame, so other messages go between the parts (sending order below).
 - `preview_ack` source -> target once a picture is complete and checked.
 - `preview_status` target -> source: `screen_locked` (sign-in or lock screen,
   Windows allows no picture), `capture_failed`, or `""` when pictures come
@@ -424,7 +425,31 @@ takes no new picture (counted as `skipped_slow`), so a slow line drops
 pictures instead of filling the connection; input goes the other way and never
 waits behind a picture. An unchanged screen sends nothing (`skipped_same`). No
 ack for 10 s ends the stream (`stalled`). The capture thread runs below
-normal priority. A capture error is retried once a second.
+normal priority. A capture error is retried once a second. A part the link
+writer dropped (below) skips that picture (`dropped`, its `seq` leaves the
+window without ack, the receiver throws its parts away) and the stream goes
+on. The sending status (`/api/status` `preview.sending`) carries `fps`
+(set), `fps_actual` (sent over the last 3 s) and `capture_ms` (one capture
+with encoding, moving average); `preview.fps_set` is this PC's own setting.
+
+Capture (`screen_grab.Grabber`, since `0.7.9-dev.1`): GDI `BitBlt` of only
+the chosen area (the monitor under the mouse or the area around it), or
+`StretchBlt` straight to the target width; Pillow `ImageGrab` (copies every
+screen, then cuts and scales) only when GDI fails, then for 60 s. The
+self-test names the way (`GDI, only this area` / `Pillow, all screens`).
+
+Sending order on a link (`link_sender.LinkWriter`, since `0.7.9-dev.1`,
+Viktor 29.11.): every link socket has one writer thread that writes whole
+frames only; the callers wait for their frame as before. Order: `input`,
+`fwd_*`, `edge_*` first, then protocol and answers (`preview_ack`, hello,
+update), then `clipboard_*`, then `preview_frame`. A picture part waiting
+longer than 0.5 s is dropped instead of queueing. The link socket's timeout
+(15 s) limits one frame; the read loop waits with `select` and no longer sets
+the socket timeout (before, its 1 s poll also limited `sendall` and cut large
+frames off in the middle, which broke the link: BOOK-Viktor 29.11. "clipboard
+send failed: timed out", "remote_preview ack failed", "forward send failed").
+A frame that cannot be written ends the link at once (the connector dials
+again, see "Two own adapters" below).
 
 Checks: control messages as before (`remote_preview.parse_message`: at most
 2048 bytes, `session_id` 1-64 characters of `A-Z a-z 0-9 . _ : -`, `fps` 5-30,
@@ -508,14 +533,22 @@ Message shapes:
   total_file_size, available).
 - `clipboard_request_items` — `profile_id`, `item_ids[]`, `include_data`,
   `reason` (auto_sync|manual_retry|paste_request), `final_ack` (bool; `true`
-  asks the sender to wait for `clipboard_transfer_ack`).
+  asks the sender to wait for `clipboard_transfer_ack`). Since `0.7.9-dev.2`
+  the history sync sends `auto_sync` requests of at most 4 items / 2 MiB, the
+  next only after the previous portion arrived or failed, and none while a PC
+  is controlled or a preview runs; the sender serves `auto_sync` items on a
+  lane of their own (one at a time, a duplicate request for an item already
+  on it is ignored) and holds them between chunks while busy. No new message
+  type or field: older peers keep working.
 - `clipboard_sync_result` — `received`, `skipped_existing`, `manual_required`,
   `failed`.
 - `clipboard_transfer_start` — `transfer_id`, `item_id`, `sha256`, `total_size`,
   `chunk_size`, `chunk_count`, `kind`, `mime`, `file_count`, `display_name`.
 - `clipboard_transfer_chunk` — `transfer_id`, `item_id`, `chunk_index`, `offset`,
   `size`, `sha256` (optional per-chunk), `data` (base64). Chunk size stays under
-  `MAX_FRAME_SIZE` after base64 + envelope.
+  `MAX_FRAME_SIZE` after base64 + envelope; senders use 256 KiB
+  (`clipboard_protocol.link_chunk_size`) so input waits behind at most one
+  such frame, receivers accept 64 KiB up to that limit.
 - `clipboard_transfer_complete` — `transfer_id`, `item_id`, `sha256`, `status`.
 - `clipboard_transfer_ack` — `transfer_id`, `item_id`, `status: "final_complete"`.
   Sent by the receiver after it has committed `clipboard_transfer_complete`;
@@ -701,11 +734,29 @@ answer came in on; for the unbound socket the route source of a UDP
 these per device (`peer_route.ScanAnswers`, 6 h) and binds every TCP dial to
 that peer (link, ping, update channel, clipboard data channel) to an own
 address in the order of `peer_route.bind_order`: the address of a running
-link, the newer of the remembered way (`peer["route"]`: `local_address`,
-`adapter`, `host`, `port`, `at`) and the search answer, the other adapters
-into the peer's network (non-VPN first); `""` (Windows chooses) only when at
-most one adapter leads there. The first working way is stored in
-`peer["route"]`; the order is rebuilt on every connection.
+link (side channels take the link's way), then every real adapter (LAN,
+WLAN) into the peer's network before every VPN adapter (since `0.7.9-dev.1`,
+Viktor 29.11.: the VPN only when there is no direct way, even when it worked
+last or the search answer came in over it), within each the newer of the
+remembered way (`peer["route"]`: `local_address`, `adapter`, `host`, `port`,
+`at`) and the search answer first; `""` (Windows chooses) only when at most
+one adapter leads there. The first working way is stored in `peer["route"]`;
+the order is rebuilt on every connection. When a running outbound link ends
+by a fault (a frame could not be written, reset, broken frame; not a clean
+close by the other PC), that way goes last for 120 s
+(`peer_route.WayTrouble`) and the connector dials again after 0.5 s instead
+of 5 s, so it takes the other way without a click. Forwarding that the break
+ended is switched off with all keys released (fail-safe) and a tray notice;
+when the PC is linked again within 10 minutes a second notice offers control
+again (screen edge or hotkey, no automatic switch).
+
+Connect errors carry their own reason since `0.7.9-dev.1`: `blocked`
+(WSAEACCES 10013: Windows on this PC refused the connection over that
+adapter before sending, typically a full-tunnel VPN with "Block untunneled
+traffic", e.g. WireGuard with `AllowedIPs = 0.0.0.0/0`; most likely the WLAN
+"connection error" of BOOK-Viktor 29.11. while WireGuard connected, the next
+log names it) and
+`address_gone` (WSAEADDRNOTAVAIL 10049: the own address is gone).
 
 `/api/peers/scan` returns `peers` (with `adapter`, `via`, `local_address`,
 `answered_on`, `version`, `variant`, `known`, `known_as`), `adapters` (per adapter

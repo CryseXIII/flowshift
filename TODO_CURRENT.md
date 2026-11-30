@@ -10,7 +10,25 @@ Phase 4 - Clipboard Overlay and Command Wheel (target release `v0.7.0`).
 
 ## Open implementation work
 
-- Main is `0.7.8-dev.5` (task `flowshift-update-anderer-pc-von-hier`: every
+- Branch is `0.7.9-dev.2` (task `flowshift-clipboard-abgleich-bremst-steuerung`,
+  on top of `0.7.9-dev.1`: clipboard history sync on connect in small
+  portions in the background, paused while controlling or previewing, at most
+  3 attempts with growing pause, own sender lane, 256 KiB chunks; separate
+  switches "Share clipboard while connected" / "Sync clipboard history on
+  connect" with the pending count). Open manual test with two PCs:
+  `MANUAL_TEST_CHECKLIST.md` "Clipboard history sync does not slow down
+  control". WebGUI test `SettingsPanel.test.jsx` (`historySyncText`) and
+  `vite build` not run here.
+- `0.7.9-dev.1` (task `flowshift-verbindung-bricht-mit-vorschau-ab`:
+  input before clipboard before preview pictures on every link, preview parts
+  dropped instead of queued, no more 1 s send limit; real adapter before VPN,
+  other way at once after a broken link, control offered again; GDI capture of
+  only the area in target size; reached frame rate in Settings > Remote
+  Preview). Open manual test with two PCs: `MANUAL_TEST_CHECKLIST.md` "Input
+  first under preview load; real adapter before VPN". WebGUI test
+  `RemotePreviewSection.test.jsx` and `vite build` not run here. If GDI is
+  still slow on a PC: DXGI Desktop Duplication as the next step.
+- `0.7.8-dev.5` (task `flowshift-update-anderer-pc-von-hier`: every
   update offer answered, "no answer" for old receivers, address entries
   confirm the device ID through their own address, "Always accept updates
   from <PC>" + "Install update on <PC> now", successful self-update no longer
