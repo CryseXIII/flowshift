@@ -202,6 +202,11 @@
   - Open: live check with two PCs (`MANUAL_TEST_CHECKLIST.md` "Search
     answered, connection blocked ..."), WebGUI tests and build on a machine
     with the toolchain.
+  - Live acceptance: `smoke: unit-tests` only takes `tests/<file>.py`, and
+    this repo has its tests in `src/python/`, so such a line is always "Ziel
+    ungueltig". Acceptance lines grep the deployed main mirror instead
+    (`/srv/opencode/lesestand/flowshift/...`); the unit tests themselves run
+    in the test runner before the merge.
 - Previous task `flowshift-vorschau-stream-wirklich-bauen` (`0.7.7-dev.1`, Viktor
   27.11. 11:36 "den Videostream hinbekommen", finding 28.11.: only stage 1
   existed, the switch did nothing): the remote preview now shows a picture.
