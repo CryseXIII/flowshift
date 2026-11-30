@@ -42,6 +42,7 @@ CHANGING_ROUTES = {
     "/api/forwarding/toggle": "/api/forwarding/toggle",
     "/api/settings": "/api/settings",
     "/api/display/layout": "/api/display/layout",
+    "/api/display/mirror": "/api/display/mirror",
     "/api/peers/add": "/api/peers/add",
     "/api/peers/remove": "/api/peers/remove",
     "/api/peers/scan": "/api/peers/scan",

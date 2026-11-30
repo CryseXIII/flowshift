@@ -82,6 +82,21 @@ Python-Prototyp** (Windows). Die weitergehende Video-/Monitor-Matrix ist ein
   Rückkehr per Hotkey rückt ein Zeiger an der Kante um diesen Abstand nach
   innen, auf seinem Bildschirm. Ein so zurückgehaltener Wechsel steht einmal
   im Event Log (`edge switch ... held back`)
+- Kantenübergabe ohne toten Zustand (`edge_handover.py`, `0.7.9-dev.4`): ein
+  ferngesteuerter PC startet an seinen Kanten nie selbst einen Wechsel. Führt
+  eine Kante dort laut seiner eigenen Anordnung zum steuernden PC, kommt die
+  Maus nach Hause (`edge_home`): Steuerung endet auf beiden Seiten, der Zeiger
+  steht am gegenüberliegenden Rand auf gleicher Höhe (raus nach Osten, rein im
+  Westen), Klicks und Tasten wirken sofort. Sitzt jemand am gesteuerten PC
+  (seine eigene Maus bewegt), wird der andere erst gestoppt, dann gewechselt.
+  Ein Wachhund schaltet nach 1,5 bis 2 s auf lokal zurück, wenn unklar ist,
+  wer steuert (`control watchdog: ...` im Event Log). Spiegelt die Anordnung
+  des anderen PCs die eigene nicht, zeigen Peers und Display Layout einen
+  Hinweis mit „Mirror arrangement“
+- Beim Steuern gehen auch Tasten eines Tasten-Umlegers (z. B. Strg) und
+  Touchpad-Eingaben eines Treiber-Helfers mit, dazu Maus-Seitentasten und
+  seitliches Scrollen; nur FlowShifts eigene Eingaben und Touchscreen/Stift
+  bleiben lokal
 - Die lokale Schnittstelle (`127.0.0.1:5000`) nimmt Änderungen (jedes POST
   und DELETE) nur von der eigenen WebGUI an: lokaler Host-Kopf, Herkunft der
   WebGUI, Inhaltstyp JSON. Eine fremde Webseite im Browser kann darüber weder
@@ -572,6 +587,7 @@ Hotkey "Tablet Focus"
 | `src/python/preview_capture.py` | Pillow | **produktiv** – Aufnahme des Monitors mit der Maus (oder Ausschnitt), Mauspfeil nur für ältere Gegenstellen, aufgenommener Bereich, JPEG nur bei Änderung, Selbsttest |
 | `src/python/screen_grab.py` | ctypes, GDI `BitBlt`/`StretchBlt` | **produktiv** – schnelle Aufnahme nur des gewählten Bereichs, gleich in Zielgröße; Pillow `ImageGrab` nur als Rückfall |
 | `src/python/preview_stream.py` | Python (plattformunabhängig) | **produktiv** – Bildübertragung in 16-KiB-Teilen über die Peer-Verbindung, Flusskontrolle (2 Bilder unbestätigt), Bild verwerfen statt stauen, erreichte Bildrate, Zusammensetzen, Mausposition getrennt von den Bildern (`preview_cursor`), Loopback-Test |
+| `src/python/edge_handover.py` | Python (plattformunabhängig) | **produktiv** – Kantenübergabe: wer steuert wen, `edge_home`, Wachhund, Anordnungsabgleich und „Mirror arrangement“, Herkunft der Hook-Ereignisse |
 | `src/python/link_sender.py` | Python (plattformunabhängig) | **produktiv** – ein Schreib-Thread je Peer-Socket: Eingaben vor Antworten vor Clipboard vor Vorschau-Bildern, nur ganze Rahmen, Verbindung bei Schreibfehler sofort neu |
 | `src/python/preview_window.py` | ctypes, `UpdateLayeredWindow` | **produktiv** – Vorschaufenster auf dem steuernden PC: immer oben, nimmt nie den Fokus, Klicks gehen durch, Mauspfeil des anderen PCs sofort über dem Bild |
 | `src/python/action_handlers.py` | Python (plattformunabhängig) | **produktiv** – Handler-Tabelle mit Risikoklasse und zentrale Prüfstelle der Command-Wheel-Aktionen (Kanal `wheel_swipe`/`web_api`, nur vom Tray gesetzt) |
