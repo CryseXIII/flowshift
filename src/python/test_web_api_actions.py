@@ -487,6 +487,7 @@ class OriginCheckTests(unittest.TestCase):
         ("/api/inject/key", {"vk": 0x41}),
         ("/api/settings", {"device_name": "fremd"}),
         ("/api/display/layout", {"layout": {}}),
+        ("/api/display/mirror", {"peer_identity": "device:attrappe"}),
         ("/api/peers/add", {"name": "fremd", "host": "10.0.0.9"}),
         ("/api/peers/remove", {"index": 0}),
         ("/api/peers/edit", {"index": 0, "name": "fremd"}),

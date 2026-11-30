@@ -44,6 +44,7 @@ import overlay_actions as oact
 import action_handlers
 import hotkey_status as hks
 import input_trigger as it
+import edge_handover as eh
 import lan_scan
 import link_sender as lsend
 import firewall_rules
@@ -143,6 +144,7 @@ WM_MBUTTONUP = 0x0208
 WM_MOUSEWHEEL = 0x020A
 WM_XBUTTONDOWN = 0x020B
 WM_XBUTTONUP = 0x020C
+WM_MOUSEHWHEEL = 0x020E
 WM_LBUTTONDBLCLK = 0x0203
 
 NIM_ADD = 0
@@ -169,11 +171,13 @@ MOUSEEVENTF_RIGHTUP = 0x0010
 MOUSEEVENTF_MIDDLEDOWN = 0x0020
 MOUSEEVENTF_MIDDLEUP = 0x0040
 MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x01000
+MOUSEEVENTF_XDOWN = 0x0080
+MOUSEEVENTF_XUP = 0x0100
 MOUSEEVENTF_VIRTUALDESK = 0x4000
 
-LLMHF_INJECTED = 0x00000010
-LLMHF_LOWER_IL_INJECTED = 0x00000002
-HOOK_INJECTED_FLAGS = LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED
+# Signature of FlowShift's own SendInput; injected flags of the hook events
+# are read by edge_handover.hook_origin (own vs. other program vs. touch).
 INJECTED_EXTRA_INFO = 0x46535348
 
 MF_STRING = 0
@@ -1159,6 +1163,8 @@ def _local_capabilities():
     capabilities[caps.REMOTE_PREVIEW] = _remote_preview_enabled()
     capabilities[caps.REMOTE_PREVIEW_STREAM] = bool(
         capabilities[caps.REMOTE_PREVIEW] and _preview_can_send()[0])
+    capabilities[caps.EDGE_HOME] = True
+    capabilities[caps.INPUT_EXTRA_BUTTONS] = bool(_backend.os_name == "windows")
     return capabilities
 
 
@@ -1184,6 +1190,8 @@ def build_local_hello(msg_type="hello"):
     msg["git_commit"] = _local_version["git_commit"]
     msg["git_branch"] = _local_version["git_branch"]
     msg["update_protocol"] = peer_update.UPDATE_PROTOCOL
+    # Which peer sits at which edge here (arrangement check on the other PC).
+    msg["display_edges"] = _wire_display_edges()
     return msg
 
 
@@ -1808,6 +1816,264 @@ def _cancel_active_edge_session(reason, notify_remote=True):
     return True
 
 
+# ── Edge handover: who controls whom (edge_handover, Viktor 30.11.) ──
+# Ends without moving the pointer inwards: the caller puts it at an edge.
+_HOME_REASONS = frozenset({"edge-return", "edge-home"})
+_control_watchdog = eh.ControlWatchdog()
+_edge_cancelled_ids = []          # session IDs the other PC cancelled before they started here
+# monotonic times: last physical mouse move here (always-on mouse hook), last
+# movement forwarded to the PC this one drives.
+_input_times = {"local_mouse": 0.0, "forwarded_move": 0.0}
+_input_origin_stats = eh.InputOriginStats()
+_layout_broadcast = {"edges": None}
+
+
+def _note_edge_cancelled(session_id):
+    sid = str(session_id or "").strip()[:64]
+    if not sid:
+        return
+    with istate.lock:
+        _edge_cancelled_ids.append(sid)
+        del _edge_cancelled_ids[:-16]
+
+
+def _edge_cancel_seen(session_id):
+    with istate.lock:
+        return str(session_id or "") in _edge_cancelled_ids
+
+
+def _same_peer(a, b):
+    """True when two identities (device:, endpoint:, aliases) name one PC."""
+    a, b = str(a or "").strip(), str(b or "").strip()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    da, db = eh.device_id_of(a), eh.device_id_of(b)
+    if da and db:
+        return da == db
+    link_a = find_link_by_identity(a)
+    return link_a is not None and link_a is find_link_by_identity(b)
+
+
+def _forwarding_to(identity):
+    with istate.lock:
+        active, peer = istate.active, istate.active_peer
+    return bool(active and peer and _same_peer(peer, identity))
+
+
+def _controlling_identity():
+    """Identity of the connected PC that controls this one right now, else ""."""
+    with istate.lock:
+        for link in istate.peers.values():
+            if link.get("remote_forwarding_active") and (link.get("inbound") or link.get("outbound")):
+                return link.get("identity") or ""
+    return ""
+
+
+def _peer_supports(identity, capability):
+    link = find_link_by_identity(identity)
+    if not isinstance(link, dict):
+        return False
+    slot = _slot_for_send(link)
+    capabilities = (slot or {}).get("capabilities") or link.get("capabilities") or {}
+    return capabilities.get(capability) is True
+
+
+def _come_home(identity, exit_edge, orthogonal, reason="edge-home"):
+    """The pointer this PC drove reached an edge of ``identity`` that leads here.
+
+    Forwarding ends on both sides (fwd_state active=False), the pointer stands
+    at the matching edge of this PC and clicks and keys work here at once.
+    """
+    session = _edge_session_active()
+    with istate.lock:
+        label = istate.active_peer_label or identity
+        layout_cfg = dict(istate.config.get("display_layout", {}) or {})
+    edge = eh.home_edge(exit_edge)
+    screen = ((session or {}).get("source_screen") if (session or {}).get("role") == "source"
+              else None) or get_virtual_screen_spec()
+    deactivate_forward(reason)   # releases keys, ends preview and hooks, tells the other PC
+    x, y = edge_position_to_point(edge, orthogonal, screen, int(layout_cfg.get("inset_px", 24)))
+    _set_cursor_pos(x, y)
+    if session and session.get("role") == "source":
+        _clear_edge_session()
+    _hold_edges_after_return([edge], reason, label)
+    _set_edge_session_cooldown("source", int(layout_cfg.get("return_cooldown_ms", 400)))
+    log("INFO", f"edge home: the mouse left {label} over its {exit_edge} edge and is back on "
+                f"this PC at its {edge} edge; clicks and keys work here again")
+    web_api.publish_event({"type": "status_update"})
+    return True
+
+
+def _handle_edge_home(identity, msg):
+    parsed = eh.parse_home_message(msg)
+    if parsed is None:
+        log("WARN", f"edge_home from {identity} ignored: invalid message")
+        return False
+    exit_edge, orthogonal, _session_id = parsed
+    if not _forwarding_to(identity):
+        log("INFO", f"edge_home from {identity} ignored: this PC does not control it")
+        return False
+    return _come_home(identity, exit_edge, orthogonal, "edge-home")
+
+
+def _send_edge_home(controller, edge, x, y, spec, session, layout, now):
+    """This PC is controlled and the driven pointer reached an edge to the controller."""
+    orth = point_to_edge_position(edge, x, y, spec)
+    link_identity = (find_link_by_identity(controller) or {}).get("identity") or controller
+    label = ((session or {}).get("source_display_name")
+             or (find_link_by_identity(controller) or {}).get("display_name") or controller)
+    sent = False
+    if _peer_supports(controller, caps.EDGE_HOME):
+        sent = _send_edge_message(controller, eh.home_message(
+            edge, orth, (session or {}).get("session_id", ""), _current_runtime_identity()))
+    if session and session.get("role") == "target":
+        _clear_edge_session()
+    edges = [edge] + ([session.get("target_entry_edge")] if session else [])
+    _hold_edges_after_return(edges, "edge-home", label)
+    _set_edge_session_cooldown("target", int(layout.get("cooldown_ms", 600)))
+    if sent:
+        _control_watchdog.note_home_sent(link_identity, now)
+        log("INFO", f"edge home: the pointer {label} drives reached this PC's {edge} edge, "
+                    f"which leads to {label}; {label} takes its mouse back")
+    else:
+        # Older FlowShift there: it does not know edge_home, but it stops
+        # forwarding on request (its pointer stays where it was).
+        log("INFO", f"edge home: {label} runs an older FlowShift; asking it to stop "
+                    "controlling this PC")
+        threading.Thread(target=request_remote_deactivate, args=(controller, "edge-home"),
+                         name="edge-home-release", daemon=True).start()
+    web_api.publish_event({"type": "status_update"})
+    return sent
+
+
+def _watchdog_tick(now, session):
+    """Fall back to local when it stays unclear who controls (ControlWatchdog)."""
+    with istate.lock:
+        active = bool(istate.active)
+        peer = istate.active_peer
+        label = istate.active_peer_label or peer or ""
+    peer_link = find_link_by_identity(peer) if active and peer else None
+    target_source = (session.get("source_identity") or "") if session and session.get("role") == "target" else ""
+    source_link = find_link_by_identity(target_source) if target_source else None
+    actions = _control_watchdog.observe(
+        now,
+        local_active=active,
+        active_peer=label,
+        active_peer_controls_us=bool(isinstance(peer_link, dict) and peer_link.get("remote_forwarding_active")),
+        forwarding_ready=forwarding_ready() if active else True,
+        hooks_running=bool(_hook_mgr.running),
+        target_session_source=((session or {}).get("source_display_name") or target_source) if target_source else "",
+        target_source_controls_us=bool(isinstance(source_link, dict) and source_link.get("remote_forwarding_active")),
+        controlled_by=_controlling_identity(),
+    )
+    for action, reason, message in actions:
+        log("WARN", message)
+        try:
+            if action == "local":
+                deactivate_forward(reason)
+            elif action == "stop_hooks":
+                _hook_mgr.stop()
+            elif action == "clear_target":
+                _clear_edge_session()
+                web_api.publish_event({"type": "status_update"})
+            elif action == "ask_release":
+                controller = _controlling_identity()
+                if controller:
+                    threading.Thread(target=request_remote_deactivate, args=(controller, reason),
+                                     name="watchdog-release", daemon=True).start()
+        except Exception as e:
+            log("WARN", f"control watchdog action {action} failed: {e!r}")
+    return actions
+
+
+def _wire_display_edges():
+    """``{edge: device_id}`` of this PC's layout (hello and layout_info)."""
+    try:
+        with istate.lock:
+            peers_cfg = [normalize_peer(p) for p in list(istate.config.get("peers", []))]
+            layout, _warnings = normalize_display_layout(istate.config.get("display_layout"), peers_cfg)
+        return eh.wire_edges(layout, peers_cfg)
+    except Exception:
+        return {}
+
+
+def _broadcast_layout_if_changed(layout, peers_cfg):
+    """Tell every connected PC when this PC's arrangement changed."""
+    edges = eh.wire_edges(layout, peers_cfg)
+    previous = _layout_broadcast["edges"]
+    _layout_broadcast["edges"] = edges
+    if previous is None or previous == edges:
+        return False
+    with istate.lock:
+        slots = [_slot_for_send(link) for link in istate.peers.values()]
+    for slot in slots:
+        if slot:
+            try:
+                _slot_send(slot, {"type": eh.MSG_LAYOUT_INFO, "edges": edges})
+            except Exception as e:
+                log("DEBUG", f"layout_info send failed: {e}")
+    log("INFO", f"arrangement sent to connected PCs: {edges or 'no edges'}")
+    return True
+
+
+def _handle_layout_info(identity, msg):
+    edges = eh.parse_wire_edges(msg.get("edges"))
+    with istate.lock:
+        link = _find_link_locked({identity})
+        if isinstance(link, dict):
+            link["display_edges"] = edges
+    web_api.publish_event({"type": "status_update"})
+
+
+def _arrangement_view(peer, link, own_edges, own_device_id, own_name):
+    """Arrangement hint of one peer row (None when mirrored or unknown)."""
+    if not isinstance(link, dict):
+        return None
+    peer_device_id = str(peer.get("device_id") or link.get("device_id") or "").strip().lower()
+    mismatch = eh.arrangement_mismatch(own_edges, own_device_id, peer_device_id,
+                                       link.get("display_edges"))
+    if not mismatch:
+        return None
+    name = peer.get("name") or peer.get("display_name") or peer_device_id
+    return dict(mismatch, peer_identity=peer_identity(peer), peer_name=name,
+                message=eh.mismatch_message(mismatch, name, own_name))
+
+
+def mirror_arrangement(peer_ref):
+    """Put ``peer_ref`` at the edges that mirror its own arrangement of this PC."""
+    with istate.lock:
+        peers_cfg = [normalize_peer(p) for p in list(istate.config.get("peers", []))]
+        peer = find_peer_by_identity(peer_ref, peers_cfg)
+        if peer is None:
+            return {"ok": False, "error": "unknown_peer"}
+        ident = canonical_peer_identity(peer)
+        link = _find_link_locked({ident, peer_identity(peer)})
+        remote = (link or {}).get("display_edges")
+        own_id = str(istate.config.get("device_id", "")).strip().lower()
+        name = peer_display_name(peer)
+        if not isinstance(link, dict) or remote is None:
+            return {"ok": False, "error": "no_arrangement_from_peer",
+                    "message": f"{name} is not connected or runs an older FlowShift"}
+        there = sorted(e for e, d in remote.items() if d == own_id)
+        if not there:
+            return {"ok": False, "error": "peer_has_no_edge_here",
+                    "message": f"{name} has this PC at no edge; mirror it on {name}"}
+        layout, _warnings = normalize_display_layout(istate.config.get("display_layout"), peers_cfg)
+        mirrored, placed, replaced = eh.mirror_layout(layout, ident, there)
+        mirrored, warnings = normalize_display_layout(mirrored, peers_cfg)
+        cfg = dict(istate.config)
+        cfg["display_layout"] = mirrored
+        istate.config = cfg
+    save_config(cfg)
+    log("INFO", f"arrangement mirrored: {name} now sits {', '.join(placed)} here "
+                f"({name} has this PC {', '.join(there)})")
+    web_api.publish_event({"type": "status_update"})
+    return {"ok": True, "layout": mirrored, "placed": placed, "replaced": replaced,
+            "warnings": warnings}
+
+
 # Edges held back after a return until the mouse left them once (Viktor 27.11.).
 _edge_rearm = rm.EdgeRearmGuard()
 
@@ -2029,6 +2295,25 @@ def _start_source_edge_session_impl(source_exit_edge, target_peer, orthogonal_po
                                peer_display_name(target_peer), err)
         return False
 
+    # The other PC controls this one: it stops first, then the edge switch
+    # starts (before, edge_enter went first and the other PC cancelled the
+    # session it had just accepted while it gave up control, Viktor 30.11.).
+    link = find_link_by_identity(target_identity)
+    if isinstance(link, dict) and link.get("remote_forwarding_active"):
+        de = request_remote_deactivate(target_identity, "edge-switch", timeout=3.0)
+        if not fwd_switch_ok(de.get("status")):
+            log("WARN", f"edge switch: {peer_display_name(target_peer)} did not stop controlling "
+                        f"this PC ({de.get('status')}); no switch")
+            _set_edge_session_cooldown("source", 1500)
+            _note_edge_failure(rm.EDGE_FAILURE_REJECTED, source_exit_edge,
+                               peer_display_name(target_peer), "remote-deactivate-failed")
+            return False
+        with istate.lock:
+            l2 = _find_link_locked({target_identity})
+            if isinstance(l2, dict):
+                l2["remote_forwarding_active"] = False
+                l2["remote_forwarding_source"] = ""
+
     session = _make_edge_session(
         "source",
         istate.config,
@@ -2076,19 +2361,23 @@ def _start_source_edge_session_impl(source_exit_edge, target_peer, orthogonal_po
     _note_edge_rejection(None, None, None)
 
     link = find_link_by_identity(target_identity)
-    if isinstance(link, dict) and link.get("remote_forwarding_active"):
-        de = request_remote_deactivate(target_identity, "edge-switch", timeout=3.0)
-        if not fwd_switch_ok(de.get("status")):
-            log("WARN", f"edge switch remote deactivate failed after ack: {de.get('status')}")
+    still_controlled = isinstance(link, dict) and link.get("remote_forwarding_active")
+    if _edge_cancel_seen(session_id) or still_controlled:
+        # Cancelled over there before it started here, or the other PC took
+        # control meanwhile: never forward into that (no dead state).
+        log("WARN", f"edge switch to {peer_display_name(target_peer)} dropped: "
+                    + ("cancelled by the other PC" if not still_controlled
+                       else "the other PC controls this one again"))
+        if still_controlled:
             _send_edge_message(target_identity, {
                 "type": "edge_cancel",
                 "session_id": session_id,
                 "source_identity": source_identity,
                 "target_identity": target_identity,
-                "reason": "remote-deactivate-failed",
+                "reason": "remote-forwarding-active",
             })
-            _set_edge_session_cooldown("source", int(session.get("cooldown_ms", 600)))
-            return False
+        _set_edge_session_cooldown("source", int(session.get("cooldown_ms", 600) or 600))
+        return False
 
     with istate.lock:
         istate.edge_session = session
@@ -2122,7 +2411,7 @@ def _start_source_edge_session(source_exit_edge, target_peer, orthogonal_positio
         _end_update_sensitive_work("source_edge_entry")
 
 
-def _enter_target_edge_session_impl(msg, local_host=None):
+def _enter_target_edge_session_impl(msg, local_host=None, identity=None):
     source_identity = str(msg.get("source_identity", "")).strip()
     target_identity = str(msg.get("target_identity", "")).strip() or _current_runtime_identity()
     with istate.lock:
@@ -2161,6 +2450,27 @@ def _enter_target_edge_session_impl(msg, local_host=None):
             "error": "invalid_edge",
         })
         return False
+    if identity and _forwarding_to(identity):
+        # This PC drives the sender's pointer (an older FlowShift there starts
+        # its own switch from it). Recent movement from here: the mouse comes
+        # home and the other PC does not start forwarding; else a person sits
+        # there and takes over, after this PC stopped (Viktor 30.11.).
+        recent = time.monotonic() - _input_times["forwarded_move"] < eh.FORWARDED_INPUT_WINDOW_S
+        if eh.incoming_enter_decision(True, recent) == "home":
+            _come_home(identity, source_exit_edge, orthogonal, "edge-home")
+            # After fwd_state active=False (deactivate_forward): the other PC
+            # holds its edge first, then reads the refusal.
+            _send_edge_message(identity, {
+                "type": "edge_enter_reject",
+                "session_id": session_id,
+                "ok": False,
+                "error": eh.REJECT_CONTROLLED_BY_YOU,
+                "cooldown_ms": 1500,
+            })
+            return False
+        log("INFO", f"edge takeover: someone at {identity} moved its own mouse to an edge; "
+                    "this PC stops controlling it")
+        deactivate_forward("remote-takeover")
     if _edge_session_active():
         _send_edge_message(source_identity, {
             "type": "edge_enter_reject",
@@ -2221,7 +2531,7 @@ def _enter_target_edge_session_impl(msg, local_host=None):
     return True
 
 
-def _enter_target_edge_session(msg, local_host=None):
+def _enter_target_edge_session(msg, local_host=None, identity=None):
     if not _begin_update_sensitive_work("target_edge_entry"):
         source_identity = str(msg.get("source_identity", "")).strip()
         if source_identity:
@@ -2233,7 +2543,7 @@ def _enter_target_edge_session(msg, local_host=None):
             })
         return False
     try:
-        return _enter_target_edge_session_impl(msg, local_host=local_host)
+        return _enter_target_edge_session_impl(msg, local_host=local_host, identity=identity)
     finally:
         _end_update_sensitive_work("target_edge_entry")
 
@@ -2271,6 +2581,11 @@ def _handle_edge_return(msg):
 
 def _handle_edge_cancel(msg):
     session = _edge_session_active()
+    if not session or (msg.get("session_id") and session.get("session_id")
+                       and str(session.get("session_id")) != str(msg.get("session_id"))):
+        # A switch of this PC may still wait for its answer: it must not
+        # start after the other side already cancelled it.
+        _note_edge_cancelled(msg.get("session_id"))
     if session and msg.get("session_id") and session.get("session_id") and str(session.get("session_id")) != str(msg.get("session_id")):
         return False
     if session and session.get("role") == "source":
@@ -2340,6 +2655,9 @@ class InputState:
 
     def current_mods(self):
         return self._mods
+
+    def reset_mods(self, mods):
+        self._mods = int(mods or 0)
 
     def find_hotkey(self, mods, vk):
         for hk in self.hotkeys:
@@ -3232,6 +3550,7 @@ def install_peer_connection(identity, aliases, direction, conn, meta):
             link["listen_port"] = meta["listen_port"]
         if meta.get("link_mode"):
             link["link_mode"] = meta["link_mode"]
+        link["display_edges"] = meta.get("display_edges")
         link["clipboard_transfer_strategy"] = clipboard_strategy
         link["last_seen"] = time.time()
         old = link.get(direction)
@@ -4260,13 +4579,19 @@ def deactivate_forward(reason="return_local"):
     istate.sent_tracker.clear()
     _hook_mgr.stop()
     if was_active:
-        log("INFO", f"forwarding deactivated ({reason})")
-        if reason != "edge-return":
+        seen = _input_origin_stats.take_summary()
+        log("INFO", f"forwarding deactivated ({reason})"
+                    + (f"; hook input while forwarding: {seen}" if seen else ""))
+        if reason not in _HOME_REASONS:
             # Hotkey, cancel, lost link: the local pointer is still where it
             # left (frozen while forwarding), often right at the exit edge.
             exit_edge = session.get("source_exit_edge") if session and session.get("role") == "source" else None
             _hold_edges_after_return([exit_edge], reason, prev_label or prev_identity, move_cursor=True)
-    if session and reason not in {"edge-return"}:
+    # Only this PC's own edge session ends with its forwarding. A session as
+    # target (the other PC controls this one, e.g. it just came in over an
+    # edge) is not ours to cancel: cancelling it here left both PCs without
+    # a session while the other one started forwarding (Viktor 30.11.).
+    if session and session.get("role") == "source" and reason not in _HOME_REASONS:
         _cancel_active_edge_session(reason, notify_remote=True)
     update_tray()
     web_api.publish_event({"type": "status_update"})
@@ -4319,8 +4644,12 @@ def keyboard_proc(code, wparam, lparam):
             kb = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
             vk = kb.vkCode
             down = wparam in (WM_KEYDOWN, WM_SYSKEYDOWN)
-            if (kb.flags & HOOK_INJECTED_FLAGS) or int(kb.dwExtraInfo) == INJECTED_EXTRA_INFO:
-                log("DEBUG", f"keyboard ignored injected vk={vk} flags=0x{int(kb.flags):X} extra=0x{int(kb.dwExtraInfo):X}")
+            # Only FlowShift's own injection stays out. Keys a remapper or a
+            # driver helper re-sends (injected flag) are the user's keys and
+            # go over too (Ctrl did not arrive, Viktor 30.11.).
+            origin = eh.hook_origin("key", kb.flags, kb.dwExtraInfo, INJECTED_EXTRA_INFO)
+            if origin == eh.ORIGIN_OWN:
+                log("DEBUG", f"keyboard ignored own injected vk={vk} flags=0x{int(kb.flags):X}")
                 return user32.CallNextHookEx(None, code, wparam, lparam)
             if down and is_kill_combo(istate.current_mods(), vk):
                 log("WARN", f"kill switch pressed mods=0x{istate.current_mods():X} vk={vk}")
@@ -4389,6 +4718,7 @@ def keyboard_proc(code, wparam, lparam):
                     try:
                         istate.event_queue.put_cleanup(ev)
                         pipe_inc("events_queued")
+                        _input_origin_stats.note("key", origin)
                         return 1
                     finally:
                         _end_update_sensitive_work("forward_input")
@@ -4414,8 +4744,13 @@ def mouse_proc(code, wparam, lparam):
                 return user32.CallNextHookEx(None, code, wparam, lparam)
 
             ms = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-            if (ms.flags & HOOK_INJECTED_FLAGS) or int(ms.dwExtraInfo) == INJECTED_EXTRA_INFO:
-                log("DEBUG", f"mouse ignored injected msg={wparam} flags=0x{int(ms.flags):X} extra=0x{int(ms.dwExtraInfo):X}")
+            # Own injection and touch screen/pen stay local; a touchpad whose
+            # driver helper re-sends its input (injected flag) goes over.
+            origin = eh.hook_origin("mouse", ms.flags, ms.dwExtraInfo, INJECTED_EXTRA_INFO)
+            if origin in (eh.ORIGIN_OWN, eh.ORIGIN_TOUCH):
+                log_rate_limited(f"mouse-{origin}", "DEBUG",
+                                 f"mouse left local ({origin}) msg={wparam} flags=0x{int(ms.flags):X}",
+                                 interval=1.0)
                 return user32.CallNextHookEx(None, code, wparam, lparam)
             if wparam != WM_MOUSEMOVE:
                 # A mouse hotkey (return to local) or the release of a press
@@ -4456,6 +4791,19 @@ def mouse_proc(code, wparam, lparam):
                 ev = {"type": "mouseup", "button": 2}
             elif wparam == WM_MOUSEWHEEL:
                 ev = {"type": "wheel", "delta": ctypes.c_short(ms.mouseData >> 16).value}
+            elif wparam in (WM_XBUTTONDOWN, WM_XBUTTONUP, WM_MOUSEHWHEEL):
+                # Side buttons and horizontal scrolling (touchpad): only to a
+                # PC that injects them, else swallowed (no Back on this PC).
+                if not _peer_supports(istate.active_peer, caps.INPUT_EXTRA_BUTTONS):
+                    return 1
+                if wparam == WM_MOUSEHWHEEL:
+                    ev = {"type": "hwheel", "delta": ctypes.c_short(ms.mouseData >> 16).value}
+                else:
+                    xbutton = (int(ms.mouseData) >> 16) & 0xFFFF
+                    if xbutton not in (1, 2):
+                        return 1
+                    ev = {"type": "mousedown" if wparam == WM_XBUTTONDOWN else "mouseup",
+                          "button": 2 + xbutton}
 
             if ev:
                 if ev["type"] == "mousemove":
@@ -4472,6 +4820,7 @@ def mouse_proc(code, wparam, lparam):
                 try:
                     istate.event_queue.put_cleanup(ev)
                     pipe_inc("events_queued")
+                    _input_origin_stats.note(ev["type"], origin)
                     return 1
                 finally:
                     _end_update_sensitive_work("forward_input")
@@ -4586,24 +4935,20 @@ def inject(ev):
                 f"delta=({mi.dx},{mi.dy}) injected_absolute={bool(mi.dwFlags & MOUSEEVENTF_ABSOLUTE)} ok={ok}",
                 interval=0.25,
             )
-        elif t == "mousedown":
+        elif t in ("mousedown", "mouseup"):
+            button = ev.get("button")
+            flags_data = rm.mouse_button_input(t, button)
+            if flags_data is None:
+                log_rate_limited("inject-bad-button", "WARN", f"inject: unknown mouse button {button!r}",
+                                 interval=5.0)
+                return
             inp.type = INPUT_MOUSE
             mi = MOUSEINPUT()
-            flags = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_MIDDLEDOWN]
-            mi.dwFlags = flags[ev["button"]]
+            mi.dwFlags, mi.mouseData = flags_data
             mi.dwExtraInfo = INJECTED_EXTRA_INFO
             inp.u.mi = mi
-            log("DEBUG", f"inject mousedown button={ev['button']}")
-            _send_input(inp, f"mousedown button={ev['button']}")
-        elif t == "mouseup":
-            inp.type = INPUT_MOUSE
-            mi = MOUSEINPUT()
-            flags = [MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP]
-            mi.dwFlags = flags[ev["button"]]
-            mi.dwExtraInfo = INJECTED_EXTRA_INFO
-            inp.u.mi = mi
-            log("DEBUG", f"inject mouseup button={ev['button']}")
-            _send_input(inp, f"mouseup button={ev['button']}")
+            log("DEBUG", f"inject {t} button={button}")
+            _send_input(inp, f"{t} button={button}")
         elif t == "wheel":
             inp.type = INPUT_MOUSE
             mi = MOUSEINPUT()
@@ -4613,6 +4958,15 @@ def inject(ev):
             inp.u.mi = mi
             log("DEBUG", f"inject wheel delta={ev['delta']}")
             _send_input(inp, f"wheel delta={ev['delta']}")
+        elif t == "hwheel":
+            inp.type = INPUT_MOUSE
+            mi = MOUSEINPUT()
+            mi.mouseData = int(ev["delta"]) & 0xFFFFFFFF
+            mi.dwFlags = MOUSEEVENTF_HWHEEL
+            mi.dwExtraInfo = INJECTED_EXTRA_INFO
+            inp.u.mi = mi
+            log_rate_limited("inject-hwheel", "DEBUG", f"inject hwheel delta={ev['delta']}", interval=0.5)
+            _send_input(inp, f"hwheel delta={ev['delta']}")
         # Track pressed keys/buttons so we can release them if the peer vanishes.
         istate.inject_tracker.apply(ev)
     except Exception:
@@ -4790,6 +5144,8 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
             "version": remote_version,
             "link_mode": link_mode,
             "listen_port": first.get("port") if isinstance(first.get("port"), int) else None,
+            # Its arrangement (None: older FlowShift, no arrangement check).
+            "display_edges": eh.parse_wire_edges(first.get("display_edges")),
         })
         installed = True
         log("INFO", f"peer linked {name} {addr[0]}:{addr[1]} screen={format_screen_spec(remote_screen)}")
@@ -4883,6 +5239,9 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
                 if not msg.get("active"):
                     # Control went back: no more pictures, even if preview_stop got lost.
                     _preview_out_stop("control-returned", identity=identity)
+                    if was_controlled:
+                        # A key the other PC held (Ctrl of Ctrl+C) never stays down here.
+                        release_injected_inputs(f"{name} ended control")
                 if was_controlled and not msg.get("active"):
                     # The other PC took its mouse back (also by hotkey): a pointer
                     # it left at one of our edges must not switch on its own.
@@ -4908,7 +5267,7 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
                 _deliver_fwd_control_result(identity, msg)
                 log("INFO", f"fwd_control_result from {name}: {msg.get('status')}")
             elif msg.get("type") == "edge_enter":
-                _enter_target_edge_session(msg, local_host=_socket_local_host(conn))
+                _enter_target_edge_session(msg, local_host=_socket_local_host(conn), identity=identity)
             elif msg.get("type") in {"edge_enter_ack", "edge_enter_reject"}:
                 _deliver_edge_result(str(msg.get("session_id", "")), msg)
                 log("INFO", f"{msg.get('type')} from {name}: {msg.get('ok')} {msg.get('error', '')}")
@@ -4916,6 +5275,10 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
                 _handle_edge_return(msg)
             elif msg.get("type") == "edge_cancel":
                 _handle_edge_cancel(msg)
+            elif msg.get("type") == eh.MSG_EDGE_HOME:
+                _handle_edge_home(identity, msg)
+            elif msg.get("type") == eh.MSG_LAYOUT_INFO:
+                _handle_layout_info(identity, msg)
             elif msg.get("type") == peer_update.T_OFFER:
                 if _peer_update is not None:
                     _peer_update.on_offer(identity, peer_update.trusted_peer(
@@ -4955,6 +5318,8 @@ def peer_handler(conn, addr, is_server, dial_host=None, dial_port=None, stop_eve
                     log("ERROR", f"clipboard handle error from {name}: {e!r}")
             elif msg.get("type") == "hello":
                 _refresh_remote_preview_capability(identity, msg)
+                if "display_edges" in msg:
+                    _handle_layout_info(identity, {"edges": msg.get("display_edges")})
                 log("DEBUG", f"duplicate hello from {name}")
     except Exception as e:
         log("DEBUG", f"peer handler ended for {name} {addr[0]}:{addr[1]}: {e!r}")
@@ -5015,6 +5380,9 @@ class HookManager:
             user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1)  # ensure queue
             self._tid = kernel32.GetCurrentThreadId()
             self._ready.set()
+            # The hook was off: modifiers released meanwhile must not count
+            # (a stale Ctrl+Alt turned digits into hotkeys on the other PC).
+            istate.reset_mods(async_mods())
             hmod = kernel32.GetModuleHandleW(None)
             kb = user32.SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_proc, hmod, 0)
             ms = user32.SetWindowsHookExW(WH_MOUSE_LL, mouse_proc, hmod, 0)
@@ -5113,9 +5481,9 @@ def mouse_trigger_decide(wparam, mouse_data, injected, forwarding_active):
         return "pass", None, button
     if forwarding_active:
         # The forwarding keyboard hook swallows keys, so GetAsyncKeyState does
-        # not see them; it tracks the modifiers itself.
-        with istate.lock:
-            mods = istate.current_mods()
+        # not see them; it tracks the modifiers itself (an int, read without
+        # the lock so the hook never waits).
+        mods = istate.current_mods()
     else:
         mods = async_mods()
     return _mouse_triggers.decide(kind, button, mods, injected=injected,
@@ -5125,12 +5493,19 @@ def mouse_trigger_decide(wparam, mouse_data, injected, forwarding_active):
 @HOOKPROC
 def wheel_trigger_mouse_proc(code, wparam, lparam):
     try:
-        if (code >= 0 and not _emergency_stop
+        if code >= 0 and not _emergency_stop and wparam == WM_MOUSEMOVE:
+            ms = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+            if int(ms.dwExtraInfo) != INJECTED_EXTRA_INFO:
+                # Someone moves this PC's own mouse (not the other PC's
+                # forwarding): an edge reached now is a switch from here.
+                _input_times["local_mouse"] = time.monotonic()
+        elif (code >= 0 and not _emergency_stop
                 and (wparam in _MOUSE_BUTTON_MSGS or wparam == WM_MOUSEWHEEL)):
             ms = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-            injected = bool(ms.flags & HOOK_INJECTED_FLAGS) or int(ms.dwExtraInfo) == INJECTED_EXTRA_INFO
-            with istate.lock:
-                forwarding_active = bool(istate.active)
+            injected = int(ms.dwExtraInfo) == INJECTED_EXTRA_INFO
+            # No lock here: a click must never wait for another thread
+            # (moves passed, clicks hung, Viktor 30.11.).
+            forwarding_active = bool(istate.active)
             decision, target, button = mouse_trigger_decide(
                 wparam, ms.mouseData, injected, forwarding_active)
             if decision != "pass":
@@ -5948,6 +6323,9 @@ def _forward_send_event(ev, identity, label):
     if _send_events_via_slot(slot, [ev]):
         istate.sent_tracker.apply(ev)
         pipe_inc("events_forwarded")
+        if ev.get("type") == "mousemove":
+            # The pointer over there is driven from here (edge_enter from it = home).
+            _input_times["forwarded_move"] = time.monotonic()
         return True
     log("WARN", f"forward send failed -> {label}; deactivating forwarding (fail-safe)")
     pipe_inc("events_send_failed")
@@ -6153,6 +6531,8 @@ def build_status_snapshot():
         local_device = (istate.config.get("device_name", "") or
                         os.environ.get("COMPUTERNAME", "")).strip() or "Unbekannt"
         layout, layout_warnings = normalize_display_layout(istate.config.get("display_layout"), peers_cfg)
+        own_edges = eh.wire_edges(layout, peers_cfg)
+        own_device_id = str(istate.config.get("device_id", "")).strip().lower()
         peer_rows = []
         for p in peers_cfg:
             ident = peer_identity(p)
@@ -6192,6 +6572,9 @@ def build_status_snapshot():
                 "peer_label": p["name"],
                 "remote_forwarding_active": remote_fwd,
                 "remote_forwarding_source": remote_fwd_src,
+                # That PC's arrangement does not mirror this one (hint with
+                # "Mirror arrangement"), None when mirrored or unknown.
+                "arrangement": _arrangement_view(p, conn, own_edges, own_device_id, local_device),
                 "remote_os": conn.get("os") if isinstance(conn, dict) else None,
                 "remote_version": conn.get("version", {}).get("app_version", "") if isinstance(conn, dict) else None,
                 "link_mode": conn.get("link_mode") if isinstance(conn, dict) and connected else None,
@@ -6302,6 +6685,9 @@ def build_status_snapshot():
                 "last_failure": _edge_failure_snapshot(),
                 # Edges held back after a return until the mouse left them once.
                 "held_edges": _edge_rearm.held_edges(),
+                # Peers whose arrangement does not mirror this PC's.
+                "arrangement_mismatches": [row["arrangement"] for row in peer_rows
+                                           if row.get("arrangement")],
             },
             "hotkeys": [
                 dict({
@@ -7178,138 +7564,179 @@ def edge_watcher():
     """Poll cursor position and manage edge-enter / edge-return sessions."""
     while not _shutdown_event.is_set():
         try:
-            with istate.lock:
-                peers_cfg = [normalize_peer(p) for p in list(istate.config.get("peers", []))]
-                layout, _warnings = normalize_display_layout(istate.config.get("display_layout"), peers_cfg)
-                session = dict(istate.edge_session) if isinstance(istate.edge_session, dict) else None
-                active = bool(istate.active)
-                active_peer = istate.active_peer
-                source_cd = istate.edge_cooldown_until
-                target_cd = istate.edge_return_cooldown_until
-
-            if not layout.get("enabled", True):
-                if _shutdown_event.wait(0.5):
-                    return
-                continue
-
-            pt = POINT()
-            if not user32.GetCursorPos(ctypes.byref(pt)):
-                _shutdown_event.wait(0.1)
-                continue
-
-            x, y = int(pt.x), int(pt.y)
-            spec = get_virtual_screen_spec()
-            now = time.monotonic()
-            threshold = int(layout.get("threshold_px", EDGE_THRESHOLD))
-            inset = int(layout.get("inset_px", 24))
-            _edge_rearm.update(x, y, spec, layout.get("rearm_distance_px", rm.EDGE_REARM_DISTANCE_PX),
-                               layout.get("rearm_ms", rm.EDGE_REARM_MS), now)
-
-            # Passive target side: watch the entry edge for a return to source.
-            if session and session.get("role") == "target":
-                if (now >= target_cd and _cursor_at_edge(session.get("target_entry_edge"), x, y, spec, threshold)
-                        and not _edge_held_back(session.get("target_entry_edge"), "return")):
-                    orth = point_to_edge_position(session.get("target_entry_edge"), x, y, spec)
-                    moves = _received_moves.snapshot()
-                    # The decision uses the real pointer here (GetCursorPos);
-                    # the sum of the received moves is only the comparison.
-                    log("INFO", f"edge return {session.get('target_entry_edge')} at the real pointer: "
-                                + rm.edge_return_diagnosis((x, y), moves["estimate"], moves))
-                    payload = {
-                        "type": "edge_return",
-                        "session_id": session.get("session_id"),
-                        "source_identity": session.get("source_identity"),
-                        "target_identity": session.get("target_identity"),
-                        "return_edge": session.get("return_edge") or session.get("target_entry_edge"),
-                        "orthogonal_position": orth,
-                        "pointer": [x, y],
-                        "target_screen": spec,
-                    }
-                    sent = _send_edge_message(session.get("source_identity"), payload)
-                    if not sent:
-                        time.sleep(0.2)
-                        sent = _send_edge_message(session.get("source_identity"), payload)
-                    if sent:
-                        _clear_edge_session()
-                        _set_edge_session_cooldown("target", int(layout.get("cooldown_ms", 600)))
-                        log("INFO", f"edge session return sent to {session.get('source_identity')}")
-                    else:
-                        log("WARN", f"edge_return send failed to {session.get('source_identity')}; cancelling local target session")
-                        _clear_edge_session()
-                        _set_edge_session_cooldown("target", int(layout.get("cooldown_ms", 600)))
-                    # The pointer here rests on the entry edge: this PC's own
-                    # switch there (e.g. South -> the source) must not fire.
-                    _hold_edges_after_return([session.get("target_entry_edge")], "edge-return",
-                                             session.get("source_display_name") or session.get("source_identity"))
-                    web_api.publish_event({"type": "status_update"})
-                if _shutdown_event.wait(0.04):
-                    return
-                continue
-
-            # Source side: do not retrigger while a source session is already active.
-            if session and session.get("role") == "source":
-                if _shutdown_event.wait(0.04):
-                    return
-                continue
-
-            if active and active_peer:
-                # Forwarding can remain active from hotkey/manual activation, but
-                # edge switching should only trigger from the idle local cursor.
-                # The active session already owns input routing.
-                if _shutdown_event.wait(0.04):
-                    return
-                continue
-
-            if now < source_cd:
-                if _shutdown_event.wait(0.04):
-                    return
-                continue
-
-            # Prefer horizontal over vertical when the cursor is in a corner.
-            edge = None
-            for candidate in ("west", "east", "north", "south"):
-                if _cursor_at_edge(candidate, x, y, spec, threshold):
-                    edge = candidate
-                    break
-
-            if not edge:
-                if _shutdown_event.wait(0.04):
-                    return
-                continue
-
-            edge_cfg = layout.get("edges", {}).get(edge)
-            peer_ident = (edge_cfg or {}).get("peer_identity") if isinstance(edge_cfg, dict) else None
-            target_entry_edge = (edge_cfg or {}).get("target_entry_edge") if isinstance(edge_cfg, dict) else None
-            if not peer_ident:
-                if _shutdown_event.wait(0.04):
-                    return
-                continue
-
-            if _edge_held_back(edge, "switch"):
-                if _shutdown_event.wait(0.04):
-                    return
-                continue
-
-            peer = find_peer_by_identity(peer_ident, peers_cfg)
-            if not peer:
-                log_rate_limited(f"edge-missing-{edge}", "WARN",
-                                 f"edge trigger ignored: no peer for {edge} -> {peer_ident}",
-                                 interval=5.0)
-                _note_edge_failure(rm.EDGE_FAILURE_NO_PEER, edge, detail=peer_ident)
-                if _shutdown_event.wait(0.04):
-                    return
-                continue
-
-            orth = point_to_edge_position(edge, x, y, spec)
-            log("INFO", f"edge-watch trigger {edge} -> {peer_display_name(peer)}")
-            _set_edge_session_cooldown("source", int(layout.get("cooldown_ms", 600)))
-            if _start_source_edge_session(edge, peer, orth, target_entry_edge=target_entry_edge, source_screen=spec):
-                pass
+            delay = _edge_watch_once()
         except Exception as e:
             log("WARN", f"edge_watcher error: {e}")
+            delay = 0.04
+        if _shutdown_event.wait(delay):
+            return
 
-        if _shutdown_event.wait(0.04):
+
+def _edge_watch_once(pos=None, now=None):
+    """One look at the pointer; returns the pause before the next one.
+
+    ``pos``/``now`` are given by the tests (no desktop here)."""
+    with istate.lock:
+        peers_cfg = [normalize_peer(p) for p in list(istate.config.get("peers", []))]
+        layout, _warnings = normalize_display_layout(istate.config.get("display_layout"), peers_cfg)
+        session = dict(istate.edge_session) if isinstance(istate.edge_session, dict) else None
+        active = bool(istate.active)
+        active_peer = istate.active_peer
+        source_cd = istate.edge_cooldown_until
+        target_cd = istate.edge_return_cooldown_until
+    now = time.monotonic() if now is None else now
+    # Who controls whom must never stay unclear, also with edges switched off.
+    _watchdog_tick(now, session)
+    _broadcast_layout_if_changed(layout, peers_cfg)
+
+    if not layout.get("enabled", True):
+        return 0.5
+
+    if pos is None:
+        pt = POINT()
+        if not user32.GetCursorPos(ctypes.byref(pt)):
+            return 0.1
+        pos = (int(pt.x), int(pt.y))
+    x, y = int(pos[0]), int(pos[1])
+    spec = get_virtual_screen_spec()
+    threshold = int(layout.get("threshold_px", EDGE_THRESHOLD))
+    _edge_rearm.update(x, y, spec, layout.get("rearm_distance_px", rm.EDGE_REARM_DISTANCE_PX),
+                       layout.get("rearm_ms", rm.EDGE_REARM_MS), now)
+
+    controller = _controlling_identity()
+    # Controlled side: the pointer here may be driven by the other PC.
+    if (session and session.get("role") == "target") or (controller and not active):
+        _controlled_edge_step(x, y, spec, now, layout, peers_cfg, session, controller,
+                              threshold, target_cd)
+        return 0.04
+
+    # Source side: do not retrigger while a source session is already active.
+    if session and session.get("role") == "source":
+        return 0.04
+
+    if active and active_peer:
+        # Forwarding can remain active from hotkey/manual activation, but
+        # edge switching should only trigger from the idle local cursor.
+        # The active session already owns input routing.
+        return 0.04
+
+    if now < source_cd:
+        return 0.04
+
+    # Prefer horizontal over vertical when the cursor is in a corner.
+    edge = None
+    for candidate in ("west", "east", "north", "south"):
+        if _cursor_at_edge(candidate, x, y, spec, threshold):
+            edge = candidate
             break
+    if not edge:
+        return 0.04
+    _start_edge_switch(edge, x, y, spec, layout, peers_cfg)
+    return 0.04
+
+
+def _start_edge_switch(edge, x, y, spec, layout, peers_cfg):
+    """This PC's own switch over ``edge`` to the peer assigned there."""
+    edge_cfg = layout.get("edges", {}).get(edge)
+    peer_ident = (edge_cfg or {}).get("peer_identity") if isinstance(edge_cfg, dict) else None
+    target_entry_edge = (edge_cfg or {}).get("target_entry_edge") if isinstance(edge_cfg, dict) else None
+    if not peer_ident:
+        return False
+    if _edge_held_back(edge, "switch"):
+        return False
+    peer = find_peer_by_identity(peer_ident, peers_cfg)
+    if not peer:
+        log_rate_limited(f"edge-missing-{edge}", "WARN",
+                         f"edge trigger ignored: no peer for {edge} -> {peer_ident}",
+                         interval=5.0)
+        _note_edge_failure(rm.EDGE_FAILURE_NO_PEER, edge, detail=peer_ident)
+        return False
+    orth = point_to_edge_position(edge, x, y, spec)
+    log("INFO", f"edge-watch trigger {edge} -> {peer_display_name(peer)}")
+    _set_edge_session_cooldown("source", int(layout.get("cooldown_ms", 600)))
+    return _start_source_edge_session(edge, peer, orth, target_entry_edge=target_entry_edge,
+                                      source_screen=spec)
+
+
+def _controlled_edge_step(x, y, spec, now, layout, peers_cfg, session, controller,
+                          threshold, target_cd):
+    """Pointer at an edge of a PC that the other PC controls (edge_handover).
+
+    The entry edge of the session returns as before. Another edge that leads
+    to the controlling PC brings the mouse home there (edge_home). A person at
+    this PC (its own mouse moved just now) switches as usual. Anything else
+    stays put: a pointer the other PC drives never starts a switch from here.
+    """
+    entry = session.get("target_entry_edge") if session and session.get("role") == "target" else None
+    source = (session.get("source_identity") if entry else "") or controller
+    edge = None
+    for candidate in ((entry,) if entry else ()) + ("west", "east", "north", "south"):
+        if _cursor_at_edge(candidate, x, y, spec, threshold):
+            edge = candidate
+            break
+    if not edge or now < target_cd:
+        return None
+    edge_cfg = layout.get("edges", {}).get(edge)
+    peer_ident = (edge_cfg or {}).get("peer_identity") if isinstance(edge_cfg, dict) else None
+    local_recent = now - _input_times["local_mouse"] < eh.LOCAL_INPUT_WINDOW_S
+    decision = eh.controlled_edge_decision(
+        edge, bool(peer_ident and source and _same_peer(peer_ident, source)), local_recent, entry)
+    if decision == eh.EDGE_RETURN:
+        if _edge_held_back(edge, "return"):
+            return None
+        _send_edge_return(session, x, y, spec, layout)
+    elif decision == eh.EDGE_HOME:
+        if _edge_held_back(edge, "return"):
+            return None
+        _send_edge_home(source, edge, x, y, spec, session, layout, now)
+    elif decision == eh.EDGE_TAKEOVER:
+        if not _start_edge_switch(edge, x, y, spec, layout, peers_cfg):
+            return None
+    else:
+        if peer_ident:
+            log_rate_limited(f"edge-controlled-{edge}", "DEBUG",
+                             f"edge {edge} ignored: the pointer here is driven by {source or 'the other PC'}",
+                             interval=5.0)
+        return None
+    return decision
+
+
+def _send_edge_return(session, x, y, spec, layout):
+    """Classic return over the session's entry edge (edge_return)."""
+    orth = point_to_edge_position(session.get("target_entry_edge"), x, y, spec)
+    moves = _received_moves.snapshot()
+    # The decision uses the real pointer here (GetCursorPos);
+    # the sum of the received moves is only the comparison.
+    log("INFO", f"edge return {session.get('target_entry_edge')} at the real pointer: "
+                + rm.edge_return_diagnosis((x, y), moves["estimate"], moves))
+    payload = {
+        "type": "edge_return",
+        "session_id": session.get("session_id"),
+        "source_identity": session.get("source_identity"),
+        "target_identity": session.get("target_identity"),
+        "return_edge": session.get("return_edge") or session.get("target_entry_edge"),
+        "orthogonal_position": orth,
+        "pointer": [x, y],
+        "target_screen": spec,
+    }
+    sent = _send_edge_message(session.get("source_identity"), payload)
+    if not sent:
+        time.sleep(0.2)
+        sent = _send_edge_message(session.get("source_identity"), payload)
+    if sent:
+        _clear_edge_session()
+        _set_edge_session_cooldown("target", int(layout.get("cooldown_ms", 600)))
+        log("INFO", f"edge session return sent to {session.get('source_identity')}")
+    else:
+        log("WARN", f"edge_return send failed to {session.get('source_identity')}; cancelling local target session")
+        _clear_edge_session()
+        _set_edge_session_cooldown("target", int(layout.get("cooldown_ms", 600)))
+    # The pointer here rests on the entry edge: this PC's own
+    # switch there (e.g. South -> the source) must not fire.
+    _hold_edges_after_return([session.get("target_entry_edge")], "edge-return",
+                             session.get("source_display_name") or session.get("source_identity"))
+    web_api.publish_event({"type": "status_update"})
+    return sent
 
 
 def run():
@@ -7419,6 +7846,7 @@ def run():
         istate=istate,
         apply_profile=apply_profile,
         deactivate_forward=deactivate_forward,
+        mirror_arrangement=mirror_arrangement,
         load_config=load_config,
         save_config=save_config,
         clipboard_root=CLIPBOARD_ROOT,

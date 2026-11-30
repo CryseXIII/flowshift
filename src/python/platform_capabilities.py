@@ -28,6 +28,11 @@ REMOTE_PREVIEW = "remote_preview"
 # remote_preview without it runs an older version and answers every request
 # with preview_unavailable.
 REMOTE_PREVIEW_STREAM = "remote_preview_stream"
+# The peer understands edge_home (the mouse comes home over an edge of the PC
+# it drives, edge_handover) and announces display_edges (0.7.9).
+EDGE_HOME = "edge_home"
+# The peer injects side buttons (X1/X2) and horizontal wheel (touchpad).
+INPUT_EXTRA_BUTTONS = "input_extra_buttons"
 
 CAPABILITY_KEYS = (
     "keyboard_capture",
@@ -41,6 +46,8 @@ CAPABILITY_KEYS = (
     CLIPBOARD_STREAM_V2,
     REMOTE_PREVIEW,
     REMOTE_PREVIEW_STREAM,
+    EDGE_HOME,
+    INPUT_EXTRA_BUTTONS,
 )
 
 

@@ -158,6 +158,7 @@ $pythonFiles = @(
     'preview_stream.py',
     'preview_window.py',
     'link_sender.py',
+    'edge_handover.py',
     'screen_grab.py',
     'remote_preview.py',
     'runtime_model.py',
