@@ -35,9 +35,36 @@ class AdapterChoiceTests(unittest.TestCase):
                          ["192.168.8.127", "192.168.8.201"])
         # Without any hint: the non-VPN adapter first.
         self.assertEqual(route.bind_order(LAPTOP, adapters), ["192.168.8.127", "192.168.8.201"])
-        # The way that worked last over WireGuard comes first.
+        # Viktor 29.11.: the real adapter first even when WireGuard worked last
+        # or the search answer came in over it; the VPN only after it.
         self.assertEqual(route.bind_order(LAPTOP, adapters, ["192.168.8.201", "192.168.8.127"]),
+                         ["192.168.8.127", "192.168.8.201"])
+        self.assertEqual(route.bind_order(LAPTOP, adapters, ["192.168.8.201"]),
+                         ["192.168.8.127", "192.168.8.201"])
+
+    def test_running_link_way_stays_first_for_side_channels(self):
+        # Ping, update and clipboard channel take the adapter of the running link.
+        self.assertEqual(route.bind_order(LAPTOP, [WLAN, WIREGUARD], [], first="192.168.8.201"),
                          ["192.168.8.201", "192.168.8.127"])
+        self.assertEqual(route.bind_order(LAPTOP, [WLAN, WIREGUARD], [], first="10.9.9.9"),
+                         ["192.168.8.127", "192.168.8.201"])
+
+    def test_two_real_adapters_keep_the_preferred_one_first(self):
+        ethernet = {"name": "Ethernet", "address": "192.168.8.50", "prefix": 24}
+        self.assertEqual(route.bind_order(LAPTOP, [WLAN, ethernet, WIREGUARD], ["192.168.8.50"]),
+                         ["192.168.8.50", "192.168.8.127", "192.168.8.201"])
+
+    def test_broken_way_goes_last_for_a_while(self):
+        clock = [0.0]
+        trouble = route.WayTrouble(ttl=120, clock=lambda: clock[0])
+        order = route.bind_order(LAPTOP, [WLAN, WIREGUARD])
+        self.assertEqual(trouble.demote("lap", order), ["192.168.8.127", "192.168.8.201"])
+        trouble.note("lap", "192.168.8.127")
+        self.assertEqual(trouble.demote("lap", order), ["192.168.8.201", "192.168.8.127"])
+        self.assertEqual(trouble.demote("other", order), ["192.168.8.127", "192.168.8.201"])
+        clock[0] = 121.0
+        self.assertEqual(trouble.demote("lap", order), ["192.168.8.127", "192.168.8.201"])
+        self.assertEqual(trouble.recent("lap"), set())
 
     def test_one_adapter_lets_windows_choose_after_it(self):
         self.assertEqual(route.bind_order(LAPTOP, [WLAN]), ["192.168.8.127", ""])
@@ -259,11 +286,14 @@ class TrayWayTests(unittest.TestCase):
                             for _l, m in self.logs))
 
     def test_failed_first_way_tries_the_other_adapter(self):
+        # Viktor 29.11.: WLAN first even with the search answer over WireGuard;
+        # when the WLAN way fails (a full tunnel blocks it), WireGuard connects.
         self.tray.note_scan_answers([{"host": LAPTOP, "device_id": "lap",
                                       "local_address": "192.168.8.201"}])
+        _WaySocket.working = {"192.168.8.201"}
         self.tray.connect_one("device:lap", self.stop)
-        self.assertEqual(_WaySocket.attempts, [(LAPTOP, "192.168.8.201"), (LAPTOP, "192.168.8.127")])
-        self.assertEqual(route.remembered_way(self.peer())["local_address"], "192.168.8.127")
+        self.assertEqual(_WaySocket.attempts, [(LAPTOP, "192.168.8.127"), (LAPTOP, "192.168.8.201")])
+        self.assertEqual(route.remembered_way(self.peer())["local_address"], "192.168.8.201")
 
     def test_switch_to_vpn_on_the_road_without_a_hand_movement(self):
         route.remember_way(self.peer(), "192.168.8.127", "WLAN", LAPTOP, 45781, now=10)

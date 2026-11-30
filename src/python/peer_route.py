@@ -12,11 +12,15 @@ This module decides from which own address (adapter) to dial a peer:
 - ``own_adapters``: the IPv4 adapters of this PC (``lan_scan`` rows) with a
   ``vpn`` flag (WireGuard, Tailscale, OpenVPN, ... by name, or a Tailscale
   address).
-- ``bind_order``: own addresses to bind the socket to, in order: the way that
-  worked last for this peer, the adapter the search answer came in on, the
-  other adapters that lead into the peer's network (non-VPN first). ``""``
-  means "let Windows choose" and is added when at most one adapter leads
-  there (then Windows has nothing to get wrong).
+- ``bind_order``: own addresses to bind the socket to, in order: the adapter
+  of a running link (side channels), then every real adapter (LAN, WLAN) into
+  the peer's network before every VPN adapter (Viktor 29.11.: the VPN only
+  when there is no direct way), within each the way that worked last and the
+  adapter the search answer came in on first. ``""`` means "let Windows
+  choose" and is added when at most one adapter leads there (then Windows has
+  nothing to get wrong).
+- ``WayTrouble``: a way whose running link broke (write failed, reset) goes
+  to the end for a while, so the connector takes the other way at once.
 - ``remembered_way`` / ``remember_way``: the way that worked last, kept in
   the peer entry (``peer["route"]``); the entry stays the same PC (device ID),
   only the way changes. It is checked again on every connection: an address
@@ -42,6 +46,7 @@ import peer_reach
 ROUTE_KEY = "route"
 SCAN_ANSWER_TTL = 6 * 3600.0
 MAX_SCAN_ANSWERS = 64
+WAY_TROUBLE_TTL = 120.0
 
 _VPN_NAME = re.compile(r"wireguard|wintun|tailscale|zerotier|openvpn|vpn|tap-windows|nordlynx|\bwg", re.I)
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
@@ -157,31 +162,77 @@ def adapter_label(address, adapters):
     return f"{name} ({address})"
 
 
-def bind_order(host, adapters, preferred=()):
+def bind_order(host, adapters, preferred=(), first=""):
     """Own addresses to bind a connection to ``host`` to, in order (``""`` = Windows chooses).
 
-    ``preferred`` are the way that worked last and the adapter of the search
-    answer; each counts only when this PC still has that address and it leads
-    to ``host`` (or no adapter leads there, i.e. the peer is routed).
+    ``first`` (the adapter of a running link to that PC, so its side channels
+    take the same way) stays first. ``preferred`` are the way that worked last
+    and the adapter of the search answer; each counts only when this PC still
+    has that address and it leads to ``host`` (or no adapter leads there, i.e.
+    the peer is routed). When a real adapter (LAN, WLAN) leads into the
+    network of ``host``, every real adapter comes before every VPN adapter:
+    the VPN is the way only when there is no direct one (Viktor 29.11.), even
+    when it worked last or the search answer came in over it.
     """
     own = own_adapters(adapters)
     matching = adapters_to(host, own)
     matching_addresses = [a["address"] for a in matching]
     own_addresses = {a["address"] for a in own}
+    vpn = {a["address"] for a in own if a["vpn"]}
+
+    def usable(address):
+        return bool(address) and address in own_addresses and (
+            not matching_addresses or address in matching_addresses)
+
+    wanted = [str(a or "").strip() for a in preferred or ()]
+    wanted = [a for a in wanted if usable(a)]
     order = []
-    for address in preferred or ():
-        address = str(address or "").strip()
-        if not address or address in order or address not in own_addresses:
-            continue
-        if matching_addresses and address not in matching_addresses:
-            continue
-        order.append(address)
-    for address in matching_addresses:
+    first = str(first or "").strip()
+    if usable(first):
+        order.append(first)
+    if matching_addresses:
+        candidates = ([a for a in wanted if a not in vpn] + [a for a in matching_addresses if a not in vpn]
+                      + [a for a in wanted if a in vpn] + [a for a in matching_addresses if a in vpn])
+    else:
+        candidates = wanted
+    for address in candidates:
         if address not in order:
             order.append(address)
     if len(matching_addresses) < 2:
         order.append("")
     return order
+
+
+class WayTrouble:
+    """Per peer the own addresses whose running link broke recently (in memory).
+
+    ``demote(token, binds)`` moves those to the end of a bind order, so after
+    a broken link the connector tries the other way first; after ``ttl``
+    seconds the normal order (real adapter first) holds again.
+    """
+
+    def __init__(self, ttl=WAY_TROUBLE_TTL, clock=time.monotonic):
+        self._ttl = float(ttl)
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._rows = {}
+
+    def note(self, token, bind):
+        with self._lock:
+            self._rows.setdefault(str(token), {})[str(bind or "")] = self._clock()
+
+    def recent(self, token):
+        limit = self._clock() - self._ttl
+        with self._lock:
+            rows = self._rows.get(str(token), {})
+            for bind in [b for b, at in rows.items() if at < limit]:
+                del rows[bind]
+            return set(rows)
+
+    def demote(self, token, binds):
+        bad = self.recent(token)
+        binds = list(binds)
+        return [b for b in binds if b not in bad] + [b for b in binds if b in bad]
 
 
 # ── Remembered way (in the peer entry) ──────────────────────────────

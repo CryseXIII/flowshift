@@ -47,7 +47,7 @@ def _parsed(messages):
 class MessageTests(unittest.TestCase):
     def test_picture_is_cut_into_parts_and_put_together_again(self):
         jpeg = bytes(range(256)) * 500     # 128000 bytes -> 3 parts of at most 48 KiB
-        messages = ps.frame_messages("s1", 7, jpeg, 960, 540)
+        messages = ps.frame_messages("s1", 7, jpeg, 960, 540, chunk_bytes=ps.CHUNK_BYTES)
         self.assertEqual([m["part"] for m in messages], [0, 1, 2])
         self.assertTrue(all(m["parts"] == 3 and m["size"] == len(jpeg) for m in messages))
         assembler = ps.FrameAssembler()
@@ -89,6 +89,19 @@ class MessageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ps.frame_messages("s1", 1, b"", 4, 3)
 
+    def test_parts_are_small_but_never_more_than_a_receiver_accepts(self):
+        # 16 KiB parts: input waits behind one small part at most (Viktor 29.11.).
+        messages = ps.frame_messages("s1", 1, b"x" * 100000, 960, 540)
+        self.assertEqual(len(messages), 7)
+        self.assertTrue(all(len(base64.b64decode(m["data"])) <= ps.SEND_CHUNK_BYTES for m in messages))
+        # A huge picture gets larger parts so older receivers (MAX_PARTS, CHUNK_BYTES) take it.
+        big = ps.frame_messages("s1", 1, b"x" * ps.MAX_FRAME_BYTES, 960, 540)
+        self.assertLessEqual(len(big), ps.MAX_PARTS)
+        self.assertTrue(all(ps.parse_stream_message(m)[0] for m in big[:2]))
+        assembler = ps.FrameAssembler()
+        done = [assembler.add(f) for f in _parsed(messages)][-1]
+        self.assertEqual(done["jpeg"], b"x" * 100000)
+
     def test_parts_fit_the_link_frame_limit(self):
         msg = ps.frame_messages("a" * 32, ps.MAX_SEQ, b"\xff" * ps.CHUNK_BYTES, 8192, 8192)[0]
         self.assertLess(len(rm.pack_frame(msg)), 70 * 1024)
@@ -102,8 +115,10 @@ class MessageTests(unittest.TestCase):
 class AssemblerTests(unittest.TestCase):
     def setUp(self):
         self.assembler = ps.FrameAssembler()
-        self.first = _parsed(ps.frame_messages("s1", 1, b"a" * 100000, 10, 10))
-        self.second = _parsed(ps.frame_messages("s1", 2, b"b" * 60000, 10, 10))
+        self.first = _parsed(ps.frame_messages("s1", 1, b"a" * 100000, 10, 10,
+                                               chunk_bytes=ps.CHUNK_BYTES))
+        self.second = _parsed(ps.frame_messages("s1", 2, b"b" * 60000, 10, 10,
+                                                chunk_bytes=ps.CHUNK_BYTES))
 
     def test_newer_picture_replaces_an_unfinished_one(self):
         self.assertIsNone(self.assembler.add(self.first[0]))
@@ -247,6 +262,29 @@ class StreamerTests(unittest.TestCase):
         self.assertEqual(streamer.step(), "stopped")
         self.assertEqual([m["part"] for m in self.frames()], [0])
 
+    def test_dropped_part_skips_the_picture_and_keeps_streaming(self):
+        # The link writer drops a picture part that waited behind input: the
+        # picture is forgotten (no stall), the stream goes on with a new one.
+        self.size = ps.SEND_CHUNK_BYTES * 3
+        drop = {"on": True}
+
+        def send(msg):
+            if msg.get("type") == ps.PREVIEW_FRAME and msg["part"] == 1 and drop["on"]:
+                raise ps.link_sender.Dropped("waited too long")
+            self.sent.append(msg)
+        streamer = self.streamer(send=send)
+        self.assertEqual(streamer.step(), "dropped")
+        self.assertEqual(streamer.flow.in_flight(), 0)
+        self.assertEqual(streamer.snapshot()["dropped"], 1)
+        self.assertEqual(self.ended, [])
+        drop["on"] = False
+        # Same screen, but the picture never arrived: it is sent again (seq 2).
+        self.assertEqual(streamer.step(), "sent")
+        self.assertEqual(sorted({m["seq"] for m in self.frames()}), [1, 2])
+        self.clock.now += 1
+        self.assertEqual(streamer.snapshot()["fps_actual"], round(1 / ps.RATE_SPAN, 1))
+        self.assertIsNotNone(streamer.snapshot()["capture_ms"])
+
     def test_link_gone_ends_the_stream(self):
         def send(_msg):
             raise ConnectionError("link closed")
@@ -256,7 +294,7 @@ class StreamerTests(unittest.TestCase):
 
     def test_other_messages_can_go_between_the_parts(self):
         # The link's send lock is taken per part, never for a whole picture.
-        self.size = ps.CHUNK_BYTES * 2 + 10
+        self.size = ps.SEND_CHUNK_BYTES * 2 + 10
         lock = threading.Lock()
         order = []
 
@@ -320,7 +358,7 @@ class LoopbackTests(unittest.TestCase):
         jpeg = os.urandom(150 * 1024)
         ok, detail, ms = ps.loopback_transfer(jpeg, 960, 540, rm.send_msg, rm.recv_msg)
         self.assertTrue(ok, detail)
-        self.assertIn("150 KB in 4 part(s)", detail)
+        self.assertIn("150 KB in 10 part(s)", detail)
         self.assertGreaterEqual(ms, 0)
 
     def test_changed_picture_is_detected(self):

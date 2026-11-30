@@ -8,9 +8,13 @@ when the pixels changed. ``self_test`` checks every step on one PC for WebGUI
 Settings > Remote Preview: capture, encoding, frame rate, transfer through the
 link code (loopback), the preview window and the picture in the browser.
 
-Pure module apart from the default grabber (Pillow ``ImageGrab``, a runtime
-dependency already in ``requirements.txt``, the installer and the USB
-package); every Windows call is injectable for tests.
+Pure module apart from the default grabber (``screen_grab.Grabber``: GDI
+copy of only the chosen area, straight in the target size, Pillow
+``ImageGrab`` as fallback; Pillow is a runtime dependency already in
+``requirements.txt``, the installer and the USB package); every Windows call
+is injectable for tests. A grabber with ``scales = True`` is called as
+``grab(rect, size)``, others as ``grab(rect)``; the picture is scaled to
+``max_width`` afterwards in both cases if it is still larger.
 """
 from __future__ import annotations
 
@@ -18,6 +22,8 @@ import base64
 import hashlib
 import io
 import time
+
+import screen_grab
 
 JPEG_QUALITY = 70
 SELF_TEST_FRAMES = 3
@@ -92,21 +98,32 @@ def scaled_size(width, height, max_width):
 
 
 def default_grab(rect):
-    """One picture of ``rect`` (virtual-screen pixels) with Pillow."""
-    from PIL import ImageGrab  # noqa: PLC0415 - Windows runtime only
-    box = (rect["left"], rect["top"], rect["left"] + rect["width"], rect["top"] + rect["height"])
-    return ImageGrab.grab(bbox=box, all_screens=True)
+    """One picture of ``rect`` (virtual-screen pixels) with Pillow (the former way)."""
+    return screen_grab.pillow_grab(rect)
 
 
-def _grab(rect, grab):
+def grab_method(grab):
+    """``GDI`` / ``Pillow`` / ``""``: how the last picture was taken (self-test, log)."""
+    method = getattr(grab, "last_method", "")
+    return {"gdi": "GDI, only this area", "pillow": "Pillow, all screens"}.get(method, "")
+
+
+def _grab(rect, grab, size=None):
     try:
-        image = grab(rect)
+        image = grab(rect, size) if getattr(grab, "scales", False) else grab(rect)
     except Exception as exc:
         raise CaptureError("capture_failed", f"screen capture failed: {exc.__class__.__name__}: "
                                              f"{str(exc)[:160]}") from exc
     if image is None or not getattr(image, "size", None):
         raise CaptureError("capture_failed", "screen capture returned no picture")
     return image
+
+
+def _source_size(rect, image, grab):
+    """Screen pixels the picture shows: the area for a scaling grabber, else the picture size."""
+    if getattr(grab, "scales", False):
+        return rect["width"], rect["height"]
+    return image.size
 
 
 def _scale(image, max_width):
@@ -136,13 +153,14 @@ def _encode(image, quality):
     return data
 
 
-def capture_frame(rect, max_width, grab=default_grab, quality=JPEG_QUALITY,
+def capture_frame(rect, max_width, grab=None, quality=JPEG_QUALITY,
                   clock=time.perf_counter):
     """Capture ``rect``, scale to ``max_width``, encode JPEG. Raises ``CaptureError``."""
+    grab = grab or screen_grab.Grabber()
     started = clock()
-    image = _grab(rect, grab)
+    image = _grab(rect, grab, scaled_size(rect["width"], rect["height"], max_width))
     captured = clock()
-    src_w, src_h = image.size
+    src_w, src_h = _source_size(rect, image, grab)
     image = _scale(image, max_width)
     width, height = image.size
     data = _encode(image, quality)
@@ -197,16 +215,16 @@ class StreamCapture:
     working capture.
     """
 
-    def __init__(self, settings, monitors, cursor_pos, monitor_at, grab=default_grab,
+    def __init__(self, settings, monitors, cursor_pos, monitor_at, grab=None,
                  desktop_locked=None, cursor=draw_cursor, quality=JPEG_QUALITY,
-                 monitors_ttl=5.0, clock=time.monotonic):
+                 monitors_ttl=5.0, clock=time.monotonic, log=None):
         self.monitor = settings.get("monitor", "cursor")
         self.max_width = int(settings.get("max_width") or 960)
         self.cursor_crop = settings.get("cursor_crop") is True
         self.monitors = monitors
         self.cursor_pos = cursor_pos
         self.monitor_at = monitor_at
-        self.grab = grab
+        self.grab = grab or screen_grab.Grabber(log=log)
         self.desktop_locked = desktop_locked
         self.cursor = cursor
         self.quality = quality
@@ -247,12 +265,12 @@ class StreamCapture:
         if self.cursor_crop:
             rect = crop_rect(rect, pos if inside else None, self.max_width)
         try:
-            image = _grab(rect, self.grab)
+            image = _grab(rect, self.grab, scaled_size(rect["width"], rect["height"], self.max_width))
         except CaptureError:
             if self._locked():
                 raise CaptureError("screen_locked", "the screen is locked") from None
             raise
-        src_w, src_h = image.size
+        src_w, src_h = _source_size(rect, image, self.grab)
         image = _scale(image, self.max_width)
         width, height = image.size
         if inside and self.cursor:
@@ -271,7 +289,7 @@ def _step(steps, key, ok, detail):
     steps.append({"step": key, "label": STEP_LABELS[key], "ok": ok, "detail": detail})
 
 
-def self_test(settings, monitors, cursor_rect=None, grab=default_grab, frames=SELF_TEST_FRAMES,
+def self_test(settings, monitors, cursor_rect=None, grab=None, frames=SELF_TEST_FRAMES,
               clock=time.perf_counter, log=None, loopback=None, show_window=None):
     """Check every step of the preview on this PC, without a second PC.
 
@@ -313,6 +331,7 @@ def self_test(settings, monitors, cursor_rect=None, grab=default_grab, frames=SE
     _step(steps, STEP_MONITOR, True,
           f"{label}: {rect['width']}x{rect['height']} at ({rect['left']}, {rect['top']})")
     frames = max(1, min(int(frames or 1), MAX_SELF_TEST_FRAMES))
+    grab = grab or screen_grab.Grabber(log=log)
     shots = []
     for _ in range(frames):
         try:
@@ -328,8 +347,10 @@ def self_test(settings, monitors, cursor_rect=None, grab=default_grab, frames=SE
     last = shots[-1]
     capture_ms = sum(s["capture_ms"] for s in shots) / len(shots)
     encode_ms = sum(s["encode_ms"] for s in shots) / len(shots)
+    method = grab_method(grab)
     _step(steps, STEP_CAPTURE, True,
-          f"{last['source_width']}x{last['source_height']} in {capture_ms:.0f} ms (average of {len(shots)})")
+          f"{last['source_width']}x{last['source_height']} in {capture_ms:.0f} ms (average of {len(shots)}"
+          + (f", {method}" if method else "") + ")")
     _step(steps, STEP_ENCODE, True,
           f"{last['width']}x{last['height']}, {len(last['jpeg']) // 1024} KB in {encode_ms:.0f} ms")
     per_frame = max(0.001, (capture_ms + encode_ms) / 1000.0)
@@ -342,7 +363,8 @@ def self_test(settings, monitors, cursor_rect=None, grab=default_grab, frames=SE
             "(an unchanged screen sends nothing)")
     note("INFO", f"remote_preview self-test capture ok {last['source_width']}x{last['source_height']} "
                  f"-> {last['width']}x{last['height']} jpeg={len(last['jpeg'])}B "
-                 f"capture_ms={capture_ms:.0f} encode_ms={encode_ms:.0f} fps_possible={possible:g}")
+                 f"capture_ms={capture_ms:.0f} encode_ms={encode_ms:.0f} fps_possible={possible:g} "
+                 f"method={getattr(grab, 'last_method', '') or 'custom'}")
     chain_ok = True
     for key, runner, missing in (
             (STEP_LOOPBACK, loopback, "the transfer code is not available in this runtime"),
