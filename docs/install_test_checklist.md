@@ -204,7 +204,7 @@ installation) and section **I** (clean uninstall) as checks.
 - [ ] Apps & Features shows a single `FlowShift` entry (the old separate
       `FlowShift Web GUI` entry is gone).
 - [ ] One run is enough also while FlowShift is linked to another PC
-      (`0.7.9-dev.1`, Viktor 30.11.: four runs were needed over `0.7.1-dev.6`).
+      (`0.7.9-dev.2`, Viktor 30.11.: four runs were needed over `0.7.1-dev.6`).
       `install.log`: `before stopping: ...` lists the autostart task state and
       every FlowShift process (tray, `overlay_host.py`, `msedgewebview2.exe` as
       `child process of PID ...`), then `autostart task 'FlowShift' stopped`

@@ -2,8 +2,9 @@
 
 ## Release state
 
-- Current version: `0.7.9-dev.1` (`v0.7.8` is published, main goes on
-  towards `v0.7.9`). Task `flowshift-installieren-und-update-zweiter-pc`
+- Current version: `0.7.9-dev.2` (`v0.7.8` is published, main goes on
+  towards `v0.7.9`; `0.7.9-dev.1` belongs to the parallel task
+  `flowshift-verbindung-bricht-mit-vorschau-ab`). Task `flowshift-installieren-und-update-zweiter-pc`
   (Viktor 30.11.: LAPTOP-K85O4NIN went from USB `0.7.1-dev.6` to `0.7.8` only
   after four manual runs of the install script; unclear whether the
   connection installed too; BOOK-Viktor's log 29.11. 11:55:16 "The last check
@@ -51,7 +52,76 @@
   - New program file `update_history.py` in installer `RequiredProgramFiles`,
     `build_release.ps1`, `test_release_packaging.ps1`; release tests
     `test_update_history`, `test_install_stop`.
-- Previous: `0.7.8-dev.5`. Task `flowshift-update-anderer-pc-von-hier` (Viktor
+- Previous: `0.7.9-dev.1` (LAPTOP-K85O4NIN runs `v0.7.8` since 29.11.
+  11:55; raised with `scripts/bump_dev_version.py`). Task
+  `flowshift-verbindung-bricht-mit-vorschau-ab` (Viktor 29.11., log of
+  BOOK-Viktor `0.7.8-dev.5`):
+  - Cause of the breaks under preview load, confirmed in code: input,
+    clipboard and preview pictures shared one socket per direction with one
+    lock, and the read loop's `FramedReader.read_message(1.0)` set the socket
+    timeout to 1 s, which also limited every `sendall`. A 64 KB picture part
+    or a clipboard message that needed longer than 1 s on the WLAN was cut off
+    mid-frame ("clipboard send failed: timed out", then "remote_preview ack
+    failed", "failed to send 1 event(s)", "forward send failed", edge session
+    cancelled); after that the stream of the link was broken.
+  - New pure module `link_sender.py`: `LinkWriter` per link slot
+    (`slot["writer"]`, created in `install_peer_connection`, closed on
+    remove/replace/close-all). One writer thread writes whole frames; callers
+    wait (`tray._slot_send`), order `PRIO_INPUT` (input, fwd_*, edge_*) >
+    `PRIO_CONTROL` > `PRIO_BULK` (clipboard_*) > `PRIO_PREVIEW`
+    (preview_frame); a preview part waiting > 0.5 s raises `Dropped`. A
+    failed write marks the link broken, fails all waiting messages
+    (`LinkBroken`) and shuts the socket down (`_link_writer_broke`). Every
+    former `with slot["lock"]: send_msg(...)` goes through `_slot_send`
+    (slots without writer, built by hand in tests, keep the lock);
+    `_reply_on_conn` now uses the slot of that very socket.
+  - `runtime_model.FramedReader(sock, keep_timeout=True)`: waits with
+    `select`, leaves the socket timeout (`lsend.SEND_TIMEOUT` 15 s, set in
+    `peer_handler` once the first message is not a ping/channel hello), reads
+    64 KB per `recv`. Other users keep the old behaviour.
+  - `preview_stream`: parts of 16 KiB (`SEND_CHUNK_BYTES`, at most 86 parts so
+    older receivers accept them), `Dropped` -> `flow.cancel(seq)`, stats
+    `dropped`, snapshot `fps_actual`, `capture_ms`.
+  - Way: `peer_route.bind_order(host, adapters, preferred, first=)`: the
+    running link's address first (side channels), then every real adapter
+    into the peer's network before every VPN adapter, preferred first within
+    each. `WayTrouble`: a way whose outbound link ended by a fault
+    (`_note_link_fault`: writer failed, reset, broken frame; not a clean close)
+    goes last for 120 s, reconnect after 0.5 s. `_connect_peer_address`
+    returns the used row with `fault` (or `None`). `peer_reach` reasons
+    `blocked` (10013, full-tunnel VPN / WFP) and `address_gone` (10049): the
+    WLAN "connection error" was most likely 10013 (WireGuard "Block
+    untunneled traffic"); FlowShift cannot open that way while such a tunnel
+    is on, the next log names the code.
+  - Control: `_note_control_lost` on a failed input send (tray notice, keys
+    released by `deactivate_forward`), `_offer_control_again` when that PC is
+    linked again within 10 min (notice with the adapter, no automatic switch).
+  - Capture: new `screen_grab.py` (`Grabber`, `scales = True`): GDI `BitBlt`
+    of only the area or `StretchBlt` straight to the target size, own
+    `WinDLL` instances; Pillow `ImageGrab` (all screens, then crop) only as
+    fallback for 60 s after a GDI error. `preview_capture` passes
+    `(rect, size)` to scaling grabbers; self-test names the way.
+    DXGI Desktop Duplication not built (needs a COM/D3D11 binding); next step
+    if GDI is still too slow on the PCs.
+  - WebGUI `RemotePreviewSection.previewStateText`: "x pictures per second
+    (24 set)" while showing, "x of 24 pictures per second (one picture takes
+    y ms)" while sending; `/api/status` `preview.fps_set`. Test cases added,
+    vitest/vite build not run here (no toolchain).
+  - Installer `RequiredProgramFiles`, `packaging/build_release.ps1`,
+    `test_release_packaging.ps1` list `link_sender.py` and `screen_grab.py`.
+    No new port, setting or dependency.
+  - Tests: new `test_link_sender.py` (order with an artificially slow write,
+    drop, broken link, timeout, real socket pair with slow reader and small
+    buffers: whole frames, input before the last picture part, read poll no
+    longer changes the socket timeout); `test_preview_stream` (16 KiB parts,
+    dropped picture), `test_peer_route` (real before VPN, `first`,
+    `WayTrouble`), `test_peer_reach` (break -> other way first within 3 s,
+    reasons, control offer), `test_preview_capture` (scaling grabber, GDI
+    fallback). Open: `MANUAL_TEST_CHECKLIST.md` "Input first under preview
+    load; real adapter before VPN" on both PCs.
+- Earlier: `0.7.8-dev.5` (`0.7.8-dev.4` belongs to the parallel task
+  `flowshift-stable-update-alte-usb-fassung`, `0.7.8-dev.2` to
+  `flowshift-verbindung-gleicher-netzweg`). Task `flowshift-update-anderer-pc-von-hier` (Viktor
   28.11. 18:00/18:43: BOOK-Viktor `0.7.8-dev.1` offered three times to
   LAPTOP-K85O4NIN `0.7.1-dev.6`, no answer; the laptop refused the preview
   with `pairing_required` while it was linked and controlled BOOK-Viktor):

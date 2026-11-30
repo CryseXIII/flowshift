@@ -110,6 +110,7 @@ $RequiredProgramFiles = @(
     'src\python\peer_update.py', 'src\python\peer_discovery.py', 'src\python\peer_reach.py',
     'src\python\peer_route.py', 'src\python\firewall_rules.py', 'src\python\update_diagnosis.py', 'src\python\update_history.py',
     'src\python\preview_capture.py', 'src\python\preview_stream.py', 'src\python\preview_window.py',
+    'src\python\link_sender.py', 'src\python\screen_grab.py',
     'src\python\runtime_singleton.py', 'src\python\flowshift.ico'
 )
 

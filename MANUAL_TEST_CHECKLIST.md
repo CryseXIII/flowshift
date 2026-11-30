@@ -772,7 +772,7 @@ paths of the copying device.
       saves the ZIP; installed offline on a clean PC, FlowShift and the overlay
       start.
 
-## Install over a running FlowShift; update history; GitHub check errors (`0.7.9-dev.1`)
+## Install over a running FlowShift; update history; GitHub check errors (`0.7.9-dev.2`)
 
 Viktor 30.11.: LAPTOP-K85O4NIN (USB install `0.7.1-dev.6`) needed four runs
 of the install script for `0.7.8`; it was unclear whether the connection had
@@ -837,6 +837,33 @@ BOOK-Viktor is in the WLAN and can have WireGuard on in the same network.
       blamed; without any answer the text names the Windows Firewall.
 - [ ] Update offer and clipboard of a large file between the two PCs work
       with WireGuard on (they use the same adapter as the link).
+
+## Input first under preview load; real adapter before VPN (`0.7.9-dev.1`)
+
+BOOK-Viktor and LAPTOP-K85O4NIN, both `0.7.9-dev.1` or newer, paired, Remote
+Preview on on both, 24 pictures per second set.
+
+- [ ] Switch to the laptop and keep moving windows there for two minutes
+      (preview busy), meanwhile type and copy a large picture to the laptop's
+      clipboard. Mouse and keys keep reacting, control is not ended. Event
+      Log has no `forward send failed`, `clipboard send failed: timed out` or
+      `remote_preview ack failed`; at most `dropped=` pictures in the
+      `remote_preview sending ended` line on the laptop.
+- [ ] Laptop: Settings > Remote Preview > Run self-test: the capture line
+      names `GDI, only this area` and shows clearly less than 335 ms; during
+      a preview BOOK-Viktor's Settings > Remote Preview shows "... pictures
+      per second (24 set)", the laptop's shows "x of 24 pictures per second
+      (one picture takes y ms)".
+- [ ] At home, WLAN and WireGuard on: Peers connection column says `over
+      WLAN (192.168.8.127)` (not WireGuard) when the WLAN way works. If the
+      WLAN way fails, the Event Log names the reason (`Windows on this PC
+      blocked the connection over this adapter ...` for a WireGuard full
+      tunnel) and it connects over WireGuard without a click.
+- [ ] While controlling the laptop over WLAN (WireGuard off), switch WireGuard
+      on on BOOK-Viktor: if the tunnel blocks the WLAN way, control ends with
+      the tray notice "control of ... ended",
+      no key stays pressed; within a few seconds the notice "... connected
+      again over WireGuard ..." comes, moving to the edge controls it again.
 
 ## Remote preview with picture (`0.7.7-dev.1`, [Karte 833](http://kanban.thegoodhunter.vps/tasks/833))
 
